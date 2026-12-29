@@ -1,0 +1,11 @@
+{
+  "name": "ROBOCLASS AI",
+  "description": "Immersive 3D virtual school featuring Professor Nova, a Pixar-style robotic AI teacher with an interactive synchronized whiteboard, voice teaching in English, Hindi, and Hinglish, and real-time shared classrooms.",
+  "requestFramePermissions": [
+    "microphone",
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
