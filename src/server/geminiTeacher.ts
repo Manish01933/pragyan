@@ -20,6 +20,7 @@ import type {
   SessionMemoryContext,
   SyllabusChapter,
   TeacherLessonResponse,
+  TeachingAction,
   TeachingAnalysisMetadata,
   TeachingLanguage,
   TeachingMode,
@@ -191,14 +192,15 @@ async function generateJsonWithModelFallback(
   contents: unknown,
   systemInstruction: string,
   responseSchema: unknown,
-  options: { preferFast?: boolean; timeoutMs?: number } = {}
+  options: { preferFast?: boolean; timeoutMs?: number; maxOutputTokens?: number } = {}
 ) {
   const preferFast = options.preferFast ?? true;
-  const timeoutMs = options.timeoutMs ?? 22000;
+  const timeoutMs = options.timeoutMs ?? 20000;
   const primaryModel = preferFast ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
   const primaryThinking = preferFast ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
   const fallbackModel = preferFast ? 'gemini-4-hydrogen' : 'gemini-3.5-flash-lite';
   const fallbackThinking = preferFast ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL;
+  const maxOut = options.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {};
 
   try {
     return await withGeminiRetry(
@@ -211,6 +213,7 @@ async function generateJsonWithModelFallback(
               systemInstruction,
               responseMimeType: 'application/json',
               responseSchema: responseSchema as any,
+              ...maxOut,
               thinkingConfig: {
                 thinkingLevel: primaryThinking,
               },
@@ -238,6 +241,7 @@ async function generateJsonWithModelFallback(
                 systemInstruction,
                 responseMimeType: 'application/json',
                 responseSchema: responseSchema as any,
+                ...maxOut,
                 thinkingConfig: {
                   thinkingLevel: fallbackThinking,
                 },
@@ -246,7 +250,7 @@ async function generateJsonWithModelFallback(
             timeoutMs,
             fallbackModel
           ),
-        1
+        0
       );
     }
     throw primaryErr;
@@ -1539,13 +1543,13 @@ const HOMEWORK_SEQUENCE_SCHEMA = {
             type: Type.ARRAY,
             items: { type: Type.STRING },
             description:
-              '2 to 5 short, crystal-clear blackboard lines (formulas, key steps, or final answer — each under 72 chars) saved to Homework History and drawn on the board.',
+              '2 to 4 short blackboard lines (formulas, key steps, or final answer — each under 68 chars) drawn directly on the 3D blackboard.',
           },
-          boardActions: {
-            type: Type.ARRAY,
-            items: WHITEBOARD_ACTION_ITEM_SCHEMA,
+          diagramType: {
+            type: Type.STRING,
+            enum: SUPPORTED_DIAGRAM_TYPES,
             description:
-              'Synchronized 3D blackboard actions for THIS item (start with CLEAR_BOARD, then WRITE_FORMULA / SHOW_STEP / WRITE_TEXT / DRAW_DIAGRAM / HIGHLIGHT). Keep 2 to 6 focused visual actions without repeating SPEAK.',
+              'Optional visual diagram type to draw beside the notes only when a diagram genuinely helps explain this item.',
           },
         },
         required: [
@@ -1555,7 +1559,6 @@ const HOMEWORK_SEQUENCE_SCHEMA = {
           'checkVerdict',
           'spokenExplanation',
           'boardNotes',
-          'boardActions',
         ],
       },
     },
@@ -1616,10 +1619,9 @@ export async function generateSequentialHomeworkPlan(
   const systemInstruction = `You are Professor Nova, a warm, caring, realistic Indian female teacher in GURUGYAN AI.
 ${modeDirective}
 ${languageDirective}
-BOARD SYNCHRONIZATION RULES:
-- For every item where \`needsBoard\` is true, \`boardActions\` MUST start with \`CLEAR_BOARD\` (with \`title\` set to e.g. "Q1 · <short topic>"), followed by 2 to 5 crisp \`SHOW_STEP\`, \`WRITE_FORMULA\`, \`WRITE_TEXT\`, optional \`DRAW_DIAGRAM\` (using only supported diagram types), and \`HIGHLIGHT\` actions.
-- Keep every blackboard line concise (under 68 characters) so it looks crystal clear on the 3D chalkboard.
-- Do NOT put \`ASK_QUESTION\` or \`WAIT_FOR_ANSWER\` inside \`boardActions\`—this is an autonomous sequential teaching run where you smoothly move from item 1 to the last item!`;
+BOARD NOTES RULES (fast & clean):
+- Fill \`boardNotes\` with 2 to 4 crisp lines (under 68 characters each) showing the key concept/formula and steps; the classroom server turns them straight into synchronized 3D blackboard drawing actions!
+- Optionally set \`diagramType\` ONLY when a visual diagram really helps explain that item.`;
 
   const parts: Array<
     | { text: string }
@@ -1662,7 +1664,7 @@ BOARD SYNCHRONIZATION RULES:
     { parts },
     systemInstruction,
     HOMEWORK_SEQUENCE_SCHEMA,
-    { preferFast: true, timeoutMs: 28000 }
+    { preferFast: true, timeoutMs: 20000, maxOutputTokens: 2800 }
   );
 
   const rawText = (response.text ?? '').trim();
@@ -1677,7 +1679,7 @@ BOARD SYNCHRONIZATION RULES:
     detectedCompletionSource?: HomeworkCompletionSource;
     introSpeech?: string;
     teacherSummary?: string;
-    items?: Array<Partial<SequentialHomeworkItem>>;
+    items?: Array<Partial<SequentialHomeworkItem> & { diagramType?: string }>;
   }>(rawText);
 
   const subject = (parsed.subject || 'General Studies').trim().slice(0, 80);
@@ -1708,7 +1710,7 @@ BOARD SYNCHRONIZATION RULES:
       : [];
     let boardActions = validateWhiteboardActionSequence(rawActions);
 
-    // Guarantee crisp blackboard writing whenever needsBoard is true
+    // Build crisp, synchronized 3D blackboard actions deterministically on server (avoids slow LLM JSON bloat)
     if (needsBoard && boardActions.length === 0) {
       const prefix = input.uploadKind === 'syllabus' ? `Topic ${qNum}` : `Q${qNum}`;
       boardActions = [
@@ -1729,6 +1731,20 @@ BOARD SYNCHRONIZATION RULES:
           robotGesture: 'write_board' as const,
         })),
       ];
+      if (
+        typeof raw.diagramType === 'string' &&
+        (SUPPORTED_DIAGRAM_TYPES as string[]).includes(raw.diagramType)
+      ) {
+        boardActions.push({
+          type: 'DRAW_DIAGRAM',
+          title: questionOrTopic.slice(0, 36),
+          diagram: {
+            diagramType: raw.diagramType as NonNullable<TeachingAction['diagram']>['diagramType'],
+            title: questionOrTopic.slice(0, 36),
+          },
+          robotGesture: 'point_board',
+        });
+      }
     }
 
     const checkVerdict =

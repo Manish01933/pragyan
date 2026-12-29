@@ -70,8 +70,8 @@ export async function readFileAsOptimizedAttachment(
     };
   }
 
-  // Skip canvas re-encode if the image is already small (< 320 KB)
-  if (file.size < 320 * 1024 && /^(image\/(jpeg|png|webp))$/i.test(normalizedImgMime)) {
+  // Skip canvas re-encode if the image is already tiny (< 160 KB)
+  if (file.size < 160 * 1024 && /^(image\/(jpeg|png|webp))$/i.test(normalizedImgMime)) {
     return {
       attachment: {
         fileName: file.name,
@@ -84,8 +84,8 @@ export async function readFileAsOptimizedAttachment(
 
   try {
     const img = await loadImage(rawDataUrl);
-    const maxDim = options.maxDim ?? 1400;
-    const quality = options.quality ?? 0.82;
+    const maxDim = options.maxDim ?? 1080;
+    const quality = options.quality ?? 0.76;
     const srcW = img.naturalWidth || img.width;
     const srcH = img.naturalHeight || img.height;
     const scale = Math.min(1, maxDim / Math.max(srcW, srcH));

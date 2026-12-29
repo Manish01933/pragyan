@@ -147,7 +147,7 @@ export function SyllabusHubPanel({
       );
       return;
     }
-    void readFileAsOptimizedAttachment(file, { maxDim: 1400, quality: 0.82 })
+    void readFileAsOptimizedAttachment(file, { maxDim: 1080, quality: 0.76 })
       .then(({ attachment: optAttachment }) => {
         setAttachment(optAttachment);
       })
@@ -159,7 +159,7 @@ export function SyllabusHubPanel({
     setParsing(true);
     setParseError(null);
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 50000);
+    const timeoutId = window.setTimeout(() => controller.abort(), 35000);
     try {
       const res = await fetch('/api/tutor/parse-syllabus', {
         method: 'POST',
@@ -620,7 +620,10 @@ export function SyllabusHubPanel({
               </button>
               {attachment && (
                 <span className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-950/40 px-2.5 py-1.5 text-[11px] text-sky-200">
-                  <span className="max-w-[160px] truncate">{attachment.fileName}</span>
+                  <span className="max-w-[140px] truncate">{attachment.fileName}</span>
+                  <span className="shrink-0 text-emerald-300">
+                    {Math.max(1, Math.round((attachment.base64Data.length * 0.75) / 1024))} KB
+                  </span>
                   <button
                     type="button"
                     onClick={() => setAttachment(null)}
@@ -645,8 +648,8 @@ export function SyllabusHubPanel({
                   <Loader2 className="h-4 w-4 animate-spin" />
                   <span>
                     {isHi
-                      ? `AI सिलेबस रोडमैप बना रहा है...${parseElapsedSec > 0 ? ` (${parseElapsedSec}s)` : ''}`
-                      : `Building AI Chapter Roadmap...${parseElapsedSec > 0 ? ` (${parseElapsedSec}s)` : ''}`}
+                      ? `फ़ोटो तैयार — AI अध्याय पढ़ रहा है...${parseElapsedSec > 0 ? ` (${parseElapsedSec}s)` : ''}`
+                      : `Photo ready — AI reading chapters...${parseElapsedSec > 0 ? ` (${parseElapsedSec}s)` : ''}`}
                   </span>
                 </>
               ) : (

@@ -115,10 +115,11 @@ async function callGeminiJson(
   contents: unknown,
   systemInstruction: string,
   responseSchema: unknown,
-  options: { preferFast?: boolean; timeoutMs?: number } = {}
+  options: { preferFast?: boolean; timeoutMs?: number; maxOutputTokens?: number } = {}
 ): Promise<string> {
   const preferFast = options.preferFast ?? true;
-  const timeoutMs = options.timeoutMs ?? 22000;
+  const timeoutMs = options.timeoutMs ?? 18000;
+  const maxOut = options.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {};
 
   if (typeof contents === 'string' && isOpenRouterConfigured()) {
     try {
@@ -159,6 +160,7 @@ async function callGeminiJson(
               systemInstruction,
               responseMimeType: 'application/json',
               responseSchema: responseSchema as any,
+              ...maxOut,
               thinkingConfig: { thinkingLevel: primaryThinking },
             },
           }),
@@ -187,13 +189,14 @@ async function callGeminiJson(
                 systemInstruction,
                 responseMimeType: 'application/json',
                 responseSchema: responseSchema as any,
+                ...maxOut,
                 thinkingConfig: { thinkingLevel: fallbackThinking },
               },
             }),
             timeoutMs,
             fallbackModel
           ),
-        1
+        0
       );
       const text = (fallback.text ?? '').trim();
       if (!text) throw new Error('Empty JSON output from fallback Gemini model.');
@@ -297,7 +300,8 @@ Extract a clean, well-structured chapter-by-chapter study roadmap from the stude
 
   const rawJson = await callGeminiJson({ parts }, systemInstruction, PARSED_SYLLABUS_SCHEMA, {
     preferFast: true,
-    timeoutMs: 28000,
+    timeoutMs: 18000,
+    maxOutputTokens: 2048,
   });
   const parsed = safeParseJson<{
     title?: string;

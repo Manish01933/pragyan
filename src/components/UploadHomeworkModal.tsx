@@ -214,7 +214,7 @@ export function UploadHomeworkModal({
         return;
       }
 
-      void readFileAsOptimizedAttachment(file, { maxDim: 1400, quality: 0.82 })
+      void readFileAsOptimizedAttachment(file, { maxDim: 1080, quality: 0.76 })
         .then(({ attachment: optAttachment, previewUrl: optPreview }) => {
           setAttachment(optAttachment);
           setPreviewUrl(optPreview);
@@ -246,7 +246,7 @@ export function UploadHomeworkModal({
     setSubmitting(true);
     setErrorMsg(null);
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 50000);
+    const timeoutId = window.setTimeout(() => controller.abort(), 35000);
     try {
       const response = await fetch('/api/homework/sequence', {
         method: 'POST',
@@ -624,8 +624,8 @@ export function UploadHomeworkModal({
                   <Loader2 className="h-4 w-4 animate-spin" />
                   <span>
                     {isHindi
-                      ? `प्रोफेसर नोवा पढ़ रही हैं...${submitElapsedSec > 0 ? ` (${submitElapsedSec}s)` : ''}`
-                      : `Professor Nova is studying...${submitElapsedSec > 0 ? ` (${submitElapsedSec}s)` : ''}`}
+                      ? `फ़ोटो तैयार — AI सवाल पढ़ रहा है...${submitElapsedSec > 0 ? ` (${submitElapsedSec}s)` : ''}`
+                      : `File ready — AI reading questions...${submitElapsedSec > 0 ? ` (${submitElapsedSec}s)` : ''}`}
                   </span>
                 </>
               ) : (
