@@ -20,6 +20,7 @@ import type {
   HomeworkUploadKind,
   TeachingLanguage,
 } from '../types/classroom';
+import { readFileAsOptimizedAttachment } from '../lib/imageCompress';
 
 interface UploadHomeworkModalProps {
   open: boolean;
@@ -50,6 +51,7 @@ export function UploadHomeworkModal({
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [notesText, setNotesText] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [submitElapsedSec, setSubmitElapsedSec] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Live Camera Capture State
@@ -67,6 +69,18 @@ export function UploadHomeworkModal({
       setErrorMsg(null);
     }
   }, [open, initialKind]);
+
+  useEffect(() => {
+    if (!submitting) {
+      setSubmitElapsedSec(0);
+      return;
+    }
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      setSubmitElapsedSec(Math.floor((Date.now() - started) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [submitting]);
 
   const stopCameraStream = useCallback(() => {
     if (streamRef.current) {
@@ -200,26 +214,15 @@ export function UploadHomeworkModal({
         return;
       }
 
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = typeof reader.result === 'string' ? reader.result : '';
-        const base64Data = result.includes(',') ? result.split(',')[1] : '';
-        if (!base64Data) {
-          setErrorMsg('Could not read the selected file.');
-          return;
-        }
-        setAttachment({
-          fileName: file.name,
-          mimeType: isPdf ? 'application/pdf' : file.type || 'image/jpeg',
-          base64Data,
+      void readFileAsOptimizedAttachment(file, { maxDim: 1400, quality: 0.82 })
+        .then(({ attachment: optAttachment, previewUrl: optPreview }) => {
+          setAttachment(optAttachment);
+          setPreviewUrl(optPreview);
+          stopCameraStream();
+        })
+        .catch(() => {
+          setErrorMsg('Failed to read the selected file. Please try again.');
         });
-        setPreviewUrl(isImage ? result : null);
-        stopCameraStream();
-      };
-      reader.onerror = () => {
-        setErrorMsg('Failed to read the selected file. Please try again.');
-      };
-      reader.readAsDataURL(file);
     },
     [isHindi, stopCameraStream]
   );
@@ -242,10 +245,13 @@ export function UploadHomeworkModal({
 
     setSubmitting(true);
     setErrorMsg(null);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 50000);
     try {
       const response = await fetch('/api/homework/sequence', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           uploadKind,
           completionSourceHint: uploadKind === 'syllabus' ? 'tutor_guided' : completionSource,
@@ -272,12 +278,21 @@ export function UploadHomeworkModal({
       onSequenceReady(data);
       onClose();
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'Could not analyze upload right now. Please try again.'
-      );
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setErrorMsg(
+          isHindi
+            ? 'फ़ाइल पढ़ने में बहुत समय लग गया। कृपया छोटी/साफ़ फ़ोटो या PDF अपलोड करके फिर कोशिश करें।'
+            : 'Reading this file took too long. Please retry with a smaller or clearer photo/PDF.'
+        );
+      } else {
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : 'Could not analyze upload right now. Please try again.'
+        );
+      }
     } finally {
+      window.clearTimeout(timeoutId);
       setSubmitting(false);
     }
   };
@@ -609,8 +624,8 @@ export function UploadHomeworkModal({
                   <Loader2 className="h-4 w-4 animate-spin" />
                   <span>
                     {isHindi
-                      ? 'प्रोफेसर नोवा पढ़ रही हैं...'
-                      : 'Professor Nova is studying...'}
+                      ? `प्रोफेसर नोवा पढ़ रही हैं...${submitElapsedSec > 0 ? ` (${submitElapsedSec}s)` : ''}`
+                      : `Professor Nova is studying...${submitElapsedSec > 0 ? ` (${submitElapsedSec}s)` : ''}`}
                   </span>
                 </>
               ) : (

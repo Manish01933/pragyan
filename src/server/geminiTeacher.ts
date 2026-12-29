@@ -131,51 +131,82 @@ async function withGeminiRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise
   throw lastError;
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s.`));
+    }, ms);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 /**
- * Queries primary model ('gemini-4-hydrogen') with retries, and automatically falls back
- * to 'gemini-3.5-flash-lite' if the primary model experiences a 429 quota limit or 503 high-demand spike.
+ * Queries primary model ('gemini-4-hydrogen', or fast 'gemini-3.5-flash-lite' when preferFast=true)
+ * with timeouts and automatic fallback on 429/503/timeout spikes.
  */
 async function generateJsonWithModelFallback(
   ai: GoogleGenAI,
   contents: unknown,
   systemInstruction: string,
-  responseSchema: unknown
+  responseSchema: unknown,
+  options: { preferFast?: boolean; timeoutMs?: number } = {}
 ) {
+  const timeoutMs = options.timeoutMs ?? 28000;
+  const primaryModel = options.preferFast ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
+  const primaryThinking = options.preferFast ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
+  const fallbackModel = options.preferFast ? 'gemini-4-hydrogen' : 'gemini-3.5-flash-lite';
+  const fallbackThinking = options.preferFast ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL;
+
   try {
     return await withGeminiRetry(
       () =>
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: contents as any,
-          config: {
-            systemInstruction,
-            responseMimeType: 'application/json',
-            responseSchema: responseSchema as any,
-            thinkingConfig: {
-              thinkingLevel: ThinkingLevel.LOW,
-            },
-          },
-        }),
-      1
-    );
-  } catch (primaryErr) {
-    const msg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
-    if (/429|503|RESOURCE_EXHAUSTED|UNAVAILABLE|high demand|overloaded/i.test(msg)) {
-      return await withGeminiRetry(
-        () =>
+        withTimeout(
           ai.models.generateContent({
-            model: 'gemini-3.5-flash-lite',
+            model: primaryModel,
             contents: contents as any,
             config: {
               systemInstruction,
               responseMimeType: 'application/json',
               responseSchema: responseSchema as any,
               thinkingConfig: {
-                thinkingLevel: ThinkingLevel.MINIMAL,
+                thinkingLevel: primaryThinking,
               },
             },
           }),
-        2
+          timeoutMs,
+          primaryModel
+        ),
+      options.preferFast ? 0 : 1
+    );
+  } catch (primaryErr) {
+    const msg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+    if (
+      /429|503|RESOURCE_EXHAUSTED|UNAVAILABLE|high demand|overloaded|timed out|DEADLINE_EXCEEDED/i.test(
+        msg
+      )
+    ) {
+      return await withGeminiRetry(
+        () =>
+          withTimeout(
+            ai.models.generateContent({
+              model: fallbackModel,
+              contents: contents as any,
+              config: {
+                systemInstruction,
+                responseMimeType: 'application/json',
+                responseSchema: responseSchema as any,
+                thinkingConfig: {
+                  thinkingLevel: fallbackThinking,
+                },
+              },
+            }),
+            timeoutMs,
+            fallbackModel
+          ),
+        1
       );
     }
     throw primaryErr;
@@ -1525,8 +1556,8 @@ export async function generateSequentialHomeworkPlan(
     input.uploadKind === 'syllabus'
       ? `The student uploaded a SYLLABUS (${input.gradeLevel}).
 1. Carefully read EVERY unit/chapter/topic in the uploaded syllabus image, PDF, or text in exact sequence.
-2. Break it into 3 to 10 ordered sequential teaching items (Topic 1, Topic 2, ...).
-3. Teach each topic clearly from scratch in sequence without waiting for the student to ask questions—explaining verbally AND writing key points/formulas/diagrams on the 3D blackboard whenever visual explanation helps.`
+2. Group into 3 to 8 crisp ordered sequential teaching items (Topic 1, Topic 2, ...) so extraction stays fast and complete even for multi-page syllabi.
+3. Teach each topic clearly from scratch in sequence without waiting for the student to ask questions—explaining verbally AND writing concise key points/formulas on the 3D blackboard.`
       : `The student uploaded HOMEWORK (${input.gradeLevel}). Student selected intent: "${
           input.completionSourceHint === 'student_completed'
             ? 'Check my completed homework'
@@ -1585,7 +1616,8 @@ BOARD SYNCHRONIZATION RULES:
     ai,
     { parts },
     systemInstruction,
-    HOMEWORK_SEQUENCE_SCHEMA
+    HOMEWORK_SEQUENCE_SCHEMA,
+    { preferFast: true, timeoutMs: 28000 }
   );
 
   const rawText = (response.text ?? '').trim();

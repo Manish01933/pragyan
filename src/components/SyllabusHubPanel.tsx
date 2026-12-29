@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookMarked,
@@ -27,6 +27,7 @@ import type {
   TeachingLanguage,
   WeakTopicRecord,
 } from '../types/classroom';
+import { readFileAsOptimizedAttachment } from '../lib/imageCompress';
 
 interface SyllabusHubPanelProps {
   language: TeachingLanguage;
@@ -88,7 +89,20 @@ export function SyllabusHubPanel({
   const [attachment, setAttachment] = useState<HomeworkAttachment | null>(null);
   const [parsing, setParsing] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
+  const [parseElapsedSec, setParseElapsedSec] = useState(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!parsing) {
+      setParseElapsedSec(0);
+      return;
+    }
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      setParseElapsedSec(Math.floor((Date.now() - started) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [parsing]);
 
   const filteredPresets =
     boardFilter === 'ALL'
@@ -118,29 +132,24 @@ export function SyllabusHubPanel({
       );
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = typeof reader.result === 'string' ? reader.result : '';
-      const commaIdx = result.indexOf(',');
-      const base64Data = commaIdx >= 0 ? result.slice(commaIdx + 1) : result;
-      setAttachment({
-        fileName: file.name,
-        mimeType: file.type || 'image/png',
-        base64Data,
-      });
-    };
-    reader.onerror = () => setParseError('Could not read uploaded file.');
-    reader.readAsDataURL(file);
+    void readFileAsOptimizedAttachment(file, { maxDim: 1400, quality: 0.82 })
+      .then(({ attachment: optAttachment }) => {
+        setAttachment(optAttachment);
+      })
+      .catch(() => setParseError('Could not read uploaded file.'));
   };
 
   const handleParseSyllabus = async () => {
     if (!rawText.trim() && !attachment) return;
     setParsing(true);
     setParseError(null);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 50000);
     try {
       const res = await fetch('/api/tutor/parse-syllabus', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           rawText: rawText.trim() || undefined,
           attachment: attachment || undefined,
@@ -178,8 +187,17 @@ export function SyllabusHubPanel({
       setAttachment(null);
       setSubTab('roadmap');
     } catch (err) {
-      setParseError(err instanceof Error ? err.message : 'Syllabus parsing failed.');
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setParseError(
+          isHi
+            ? 'सिलेबस पढ़ने में बहुत समय लग गया। कृपया छोटी/साफ़ फ़ोटो या PDF अपलोड करके फिर कोशिश करें।'
+            : 'Reading this syllabus took too long. Please retry with a smaller or clearer photo/PDF.'
+        );
+      } else {
+        setParseError(err instanceof Error ? err.message : 'Syllabus parsing failed.');
+      }
     } finally {
+      window.clearTimeout(timeoutId);
       setParsing(false);
     }
   };
@@ -611,7 +629,9 @@ export function SyllabusHubPanel({
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
                   <span>
-                    {isHi ? 'AI सिलेबस रोडमैप बना रहा है...' : 'Building AI Chapter Roadmap...'}
+                    {isHi
+                      ? `AI सिलेबस रोडमैप बना रहा है...${parseElapsedSec > 0 ? ` (${parseElapsedSec}s)` : ''}`
+                      : `Building AI Chapter Roadmap...${parseElapsedSec > 0 ? ` (${parseElapsedSec}s)` : ''}`}
                   </span>
                 </>
               ) : (

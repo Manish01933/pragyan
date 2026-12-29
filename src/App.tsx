@@ -4561,13 +4561,16 @@ export default function App() {
                   ? 'होमवर्क या सिलेबस अपलोड करें (कैमरा, गैलरी, PDF)'
                   : 'Upload Your Homework or Syllabus (Camera, Gallery, PDF)'
               }
-              className={`flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              className={`flex h-11 min-w-[44px] flex-col items-center justify-center gap-0.5 rounded-lg border px-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 md:flex-row md:gap-1.5 md:px-2.5 ${
                 uploadHomeworkOpen || activeHomeworkSeq
                   ? 'border-amber-400 bg-amber-500/25 text-amber-100'
                   : 'border-[#395e54] bg-[#182e28] text-stone-100 hover:border-amber-400 hover:bg-[#1e3931] hover:text-white'
               }`}
             >
-              <Upload className="h-4 w-4 shrink-0" />
+              <Upload className="h-3.5 w-3.5 shrink-0 md:h-4 md:w-4" />
+              <span className="text-[9px] leading-none font-semibold tracking-tight md:hidden">
+                Upload
+              </span>
               <span className="hidden md:inline">
                 {language === 'Hindi' ? 'होमवर्क अपलोड' : 'Upload Homework'}
               </span>

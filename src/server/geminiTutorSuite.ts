@@ -60,11 +60,26 @@ async function retryTransient<T>(fn: () => Promise<T>, maxRetries = 2): Promise<
   throw lastError;
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s.`));
+    }, ms);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 async function callGeminiJson(
   contents: unknown,
   systemInstruction: string,
-  responseSchema: unknown
+  responseSchema: unknown,
+  options: { preferFast?: boolean; timeoutMs?: number } = {}
 ): Promise<string> {
+  const timeoutMs = options.timeoutMs ?? 26000;
+
   if (typeof contents === 'string' && isOpenRouterConfigured()) {
     try {
       const schemaSummary =
@@ -88,40 +103,57 @@ async function callGeminiJson(
   }
 
   const ai = getTutorAi();
+  const primaryModel = options.preferFast ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
+  const primaryThinking = options.preferFast ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
+  const fallbackModel = options.preferFast ? 'gemini-4-hydrogen' : 'gemini-3.5-flash-lite';
+  const fallbackThinking = options.preferFast ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL;
+
   try {
     const res = await retryTransient(
       () =>
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: contents as any,
-          config: {
-            systemInstruction,
-            responseMimeType: 'application/json',
-            responseSchema: responseSchema as any,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          },
-        }),
-      1
+        withTimeout(
+          ai.models.generateContent({
+            model: primaryModel,
+            contents: contents as any,
+            config: {
+              systemInstruction,
+              responseMimeType: 'application/json',
+              responseSchema: responseSchema as any,
+              thinkingConfig: { thinkingLevel: primaryThinking },
+            },
+          }),
+          timeoutMs,
+          primaryModel
+        ),
+      options.preferFast ? 0 : 1
     );
     const text = (res.text ?? '').trim();
     if (!text) throw new Error('Empty JSON output from Gemini.');
     return text;
   } catch (primaryErr) {
     const msg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
-    if (/429|500|502|503|504|RESOURCE_EXHAUSTED|UNAVAILABLE|high demand|overloaded/i.test(msg)) {
+    if (
+      /429|500|502|503|504|RESOURCE_EXHAUSTED|UNAVAILABLE|high demand|overloaded|timed out|DEADLINE_EXCEEDED|Empty JSON/i.test(
+        msg
+      )
+    ) {
       const fallback = await retryTransient(
         () =>
-          ai.models.generateContent({
-            model: 'gemini-3.5-flash-lite',
-            contents: contents as any,
-            config: {
-              systemInstruction,
-              responseMimeType: 'application/json',
-              responseSchema: responseSchema as any,
-              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-            },
-          }),
-        2
+          withTimeout(
+            ai.models.generateContent({
+              model: fallbackModel,
+              contents: contents as any,
+              config: {
+                systemInstruction,
+                responseMimeType: 'application/json',
+                responseSchema: responseSchema as any,
+                thinkingConfig: { thinkingLevel: fallbackThinking },
+              },
+            }),
+            timeoutMs,
+            fallbackModel
+          ),
+        1
       );
       const text = (fallback.text ?? '').trim();
       if (!text) throw new Error('Empty JSON output from fallback Gemini model.');
@@ -223,7 +255,10 @@ Extract a clean, well-structured chapter-by-chapter study roadmap from the stude
       .join('\n\n'),
   });
 
-  const rawJson = await callGeminiJson({ parts }, systemInstruction, PARSED_SYLLABUS_SCHEMA);
+  const rawJson = await callGeminiJson({ parts }, systemInstruction, PARSED_SYLLABUS_SCHEMA, {
+    preferFast: true,
+    timeoutMs: 28000,
+  });
   const parsed = JSON.parse(rawJson) as {
     title?: string;
     boardOrExam?: string;

@@ -16,15 +16,15 @@ export function getOpeningGreeting(language: TeachingLanguage, studentName?: str
     : '';
   const greetPrefix = cleanName ? `Hello ${cleanName}!` : 'Hello students!';
   if (language === 'Hindi') {
-    return `${greetPrefix} Welcome to Guru Gyan AI, your personal AI Guru. Learn with me! मैं English, Hindi, Punjabi किसी भी भाषा में आपके साथ बात कर सकती हूँ। मुझसे बात करने के लिए नीचे दिए गए कैमरा ऑप्शन पर क्लिक करो!`;
+    return `${greetPrefix} Welcome to Guru Gyan AI, your personal AI Guru. Learn with me! मैं English, Hindi, Punjabi किसी भी भाषा में आपके साथ बात कर सकती हूँ। मुझसे बात करने के लिए नीचे दिए गए कैमरा ऑप्शन पर क्लिक करो! अगर आप अपना होमवर्क करना चाहते हैं, तो नीचे Upload में जाकर होमवर्क अपलोड कर दो या फिर मुझे कैमरा स्क्रीन पर दिखा दो!`;
   }
   if (language === 'Punjabi') {
-    return `${greetPrefix} ਜੀ ਆਇਆਂ ਨੂੰ Guru Gyan AI ਵਿੱਚ! ਮੈਂ ਤੁਹਾਡੀ AI ਗੁਰੂ ਹਾਂ। ਮੈਂ English, Hindi ਅਤੇ Punjabi ਕਿਸੇ ਵੀ ਭਾਸ਼ਾ ਵਿੱਚ ਤੁਹਾਡੇ ਨਾਲ ਗੱਲ ਕਰ ਸਕਦੀ ਹਾਂ। ਗੱਲ ਕਰਨ ਲਈ ਹੇਠਾਂ Camera ਬਟਨ ਦਬਾਓ!`;
+    return `${greetPrefix} ਜੀ ਆਇਆਂ ਨੂੰ Guru Gyan AI ਵਿੱਚ! ਮੈਂ ਤੁਹਾਡੀ AI ਗੁਰੂ ਹਾਂ। ਮੈਂ English, Hindi ਅਤੇ Punjabi ਕਿਸੇ ਵੀ ਭਾਸ਼ਾ ਵਿੱਚ ਤੁਹਾਡੇ ਨਾਲ ਗੱਲ ਕਰ ਸਕਦੀ ਹਾਂ। ਗੱਲ ਕਰਨ ਲਈ ਹੇਠਾਂ Camera ਬਟਨ ਦਬਾਓ! ਜੇ ਤੁਸੀਂ ਆਪਣਾ ਹੋਮਵਰਕ ਕਰਨਾ ਚਾਹੁੰਦੇ ਹੋ, ਤਾਂ ਹੇਠਾਂ Upload ਵਿੱਚ ਜਾ ਕੇ ਹੋਮਵਰਕ ਅਪਲੋਡ ਕਰ ਦਿਓ ਜਾਂ ਫਿਰ ਮੈਨੂੰ ਕੈਮਰਾ ਸਕ੍ਰੀਨ ਉੱਤੇ ਦਿਖਾ ਦਿਓ!`;
   }
   if (language === 'Hinglish') {
-    return `${greetPrefix} Welcome to Guru Gyan AI, your personal AI Guru. Learn with me! Main English, Hindi, Punjabi kisi bhi bhasha mein aapke saath baat kar sakti hoon. Mujhse baat karne ke liye neeche diye gaye Camera option par click karo!`;
+    return `${greetPrefix} Welcome to Guru Gyan AI, your personal AI Guru. Learn with me! Main English, Hindi, Punjabi kisi bhi bhasha mein aapke saath baat kar sakti hoon. Mujhse baat karne ke liye neeche diye gaye Camera option par click karo! Agar aap apna homework karna chahte hain, to neeche Upload mein jaakar homework upload kar do ya fir mujhe camera screen par dikha do!`;
   }
-  return `${greetPrefix} Welcome to Guru Gyan AI, your personal AI Guru. Learn with me! मैं English, Hindi, Punjabi किसी भी भाषा में आपके साथ बात कर सकती हूँ। मुझसे बात करने के लिए नीचे दिए गए Camera ऑप्शन पर क्लिक करो!`;
+  return `${greetPrefix} Welcome to Guru Gyan AI, your personal AI Guru. Learn with me! मैं English, Hindi, Punjabi किसी भी भाषा में आपके साथ बात कर सकती हूँ। मुझसे बात करने के लिए नीचे दिए गए Camera ऑप्शन पर क्लिक करो! अगर आप अपना होमवर्क करना चाहते हैं, तो नीचे Upload में जाकर होमवर्क अपलोड कर दो या फिर मुझे कैमरा स्क्रीन पर दिखा दो!`;
 }
 
 export function getAskSubjectPrompt(language: TeachingLanguage): string {

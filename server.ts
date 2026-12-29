@@ -1334,6 +1334,12 @@ async function startServer() {
         typeof body.attachment.base64Data === 'string' &&
         body.attachment.base64Data.length > 32
       ) {
+        if (body.attachment.base64Data.length > 15_000_000) {
+          res.status(413).json({
+            error: 'File is too large. Please upload a syllabus photo or PDF under 8 MB.',
+          });
+          return;
+        }
         attachment = {
           fileName:
             typeof body.attachment.fileName === 'string'
