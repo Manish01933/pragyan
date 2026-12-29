@@ -38,6 +38,7 @@ class TeacherVoiceEngine {
   private fallbackTimer = 0;
   private runToken = 0;
   private deviceListenerBound = false;
+  private audioCache = new Map<string, string>();
 
   private bindDeviceChangeListener() {
     if (this.deviceListenerBound || typeof navigator === 'undefined' || !navigator.mediaDevices) {
@@ -83,6 +84,29 @@ class TeacherVoiceEngine {
     return this.audioCtx;
   }
 
+  public unlockAudioSync(): boolean {
+    try {
+      setBrowserAudioSessionType('playback');
+      const ctx = this.ensureAudioContext();
+      if (typeof ctx.setSinkId === 'function') {
+        void ctx.setSinkId('').catch(() => {});
+      }
+      if ((ctx.state as string) === 'suspended' || (ctx.state as string) === 'interrupted') {
+        void ctx.resume().catch(() => {});
+      }
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        if (window.speechSynthesis.paused) {
+          window.speechSynthesis.resume();
+        }
+        // Trigger voice list population early on Chrome/Android
+        void window.speechSynthesis.getVoices();
+      }
+      return ctx.state === 'running';
+    } catch {
+      return false;
+    }
+  }
+
   public async unlockAudio(): Promise<boolean> {
     try {
       setBrowserAudioSessionType('playback');
@@ -92,6 +116,12 @@ class TeacherVoiceEngine {
       }
       if ((ctx.state as string) === 'suspended' || (ctx.state as string) === 'interrupted') {
         await ctx.resume();
+      }
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        if (window.speechSynthesis.paused) {
+          window.speechSynthesis.resume();
+        }
+        void window.speechSynthesis.getVoices();
       }
       return ctx.state === 'running';
     } catch {
@@ -160,47 +190,75 @@ class TeacherVoiceEngine {
 
     // If free-tier TTS quota is currently in cooldown, speak immediately via browser speech synthesis
     if (Date.now() < this.ttsQuotaCooldownUntil) {
-      await this.speakWithBrowserSynthesis(trimmed, language, myToken, callbacks);
-      return { provider: 'browser-synthesis', fallbackReason: 'quota-cooldown' };
+      const browserRes = await this.speakWithBrowserSynthesis(
+        trimmed,
+        language,
+        myToken,
+        callbacks
+      );
+      return {
+        provider: 'browser-synthesis',
+        autoplayBlocked: browserRes.autoplayBlocked,
+        fallbackReason: 'quota-cooldown',
+      };
     }
 
     // Provider 1: Server-side Gemini 3.8 TTS -> Web Audio AnalyserNode
     try {
-      const response = await fetch('/api/teacher/speak', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: trimmed, language }),
-      });
+      const cacheKey = `${language}:${trimmed}`;
+      let audioBase64 = this.audioCache.get(cacheKey) || '';
 
-      if (myToken !== this.runToken) return { provider: 'gemini-tts' };
-      if (!response.ok) {
-        const errBody = await response.json().catch(() => ({}));
-        throw new Error(errBody.error || `Voice server responded with ${response.status}`);
-      }
+      if (!audioBase64) {
+        const response = await fetch('/api/teacher/speak', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: trimmed, language }),
+        });
 
-      const data = (await response.json()) as {
-        audioBase64?: string;
-        fallback?: string;
-        quotaExceeded?: boolean;
-        message?: string;
-      };
-
-      if (data.fallback === 'browser-synthesis' || data.quotaExceeded || !data.audioBase64) {
-        if (data.quotaExceeded) {
-          this.ttsQuotaCooldownUntil = Date.now() + 5 * 60 * 1000;
-          callbacks.onFallbackNotice?.(
-            data.message ||
-              'Gemini TTS free-tier daily quota reached. Using browser speech synthesis—select a billing-enabled API key in Settings > Secrets for higher TTS quota.'
-          );
+        if (myToken !== this.runToken) return { provider: 'gemini-tts' };
+        if (!response.ok) {
+          const errBody = await response.json().catch(() => ({}));
+          throw new Error(errBody.error || `Voice server responded with ${response.status}`);
         }
-        await this.speakWithBrowserSynthesis(trimmed, language, myToken, callbacks);
-        return {
-          provider: 'browser-synthesis',
-          fallbackReason: data.message || 'browser-synthesis',
+
+        const data = (await response.json()) as {
+          audioBase64?: string;
+          fallback?: string;
+          quotaExceeded?: boolean;
+          message?: string;
         };
+
+        if (data.fallback === 'browser-synthesis' || data.quotaExceeded || !data.audioBase64) {
+          // Cooldown avoids extra network roundtrips that can break mobile gesture-locked speechSynthesis
+          this.ttsQuotaCooldownUntil = Date.now() + 5 * 60 * 1000;
+          if (data.quotaExceeded) {
+            callbacks.onFallbackNotice?.(
+              data.message ||
+                'Gemini TTS free-tier daily quota reached. Using browser speech synthesis—select a billing-enabled API key in Settings > Secrets for higher TTS quota.'
+            );
+          }
+          const browserRes = await this.speakWithBrowserSynthesis(
+            trimmed,
+            language,
+            myToken,
+            callbacks
+          );
+          return {
+            provider: 'browser-synthesis',
+            autoplayBlocked: browserRes.autoplayBlocked,
+            fallbackReason: data.message || 'browser-synthesis',
+          };
+        }
+
+        audioBase64 = data.audioBase64;
+        if (this.audioCache.size >= 16) {
+          const firstKey = this.audioCache.keys().next().value;
+          if (firstKey) this.audioCache.delete(firstKey);
+        }
+        this.audioCache.set(cacheKey, audioBase64);
       }
 
-      const binary = atob(data.audioBase64);
+      const binary = atob(audioBase64);
       const bytes = new Uint8Array(binary.length);
       for (let i = 0; i < binary.length; i++) {
         bytes[i] = binary.charCodeAt(i);
@@ -273,8 +331,17 @@ class TeacherVoiceEngine {
       if (myToken !== this.runToken) return { provider: 'gemini-tts' };
       const reason = err instanceof Error ? err.message : 'AI voice temporarily unavailable';
       callbacks.onFallbackNotice?.(reason);
-      await this.speakWithBrowserSynthesis(trimmed, language, myToken, callbacks);
-      return { provider: 'browser-synthesis', fallbackReason: reason };
+      const browserRes = await this.speakWithBrowserSynthesis(
+        trimmed,
+        language,
+        myToken,
+        callbacks
+      );
+      return {
+        provider: 'browser-synthesis',
+        autoplayBlocked: browserRes.autoplayBlocked,
+        fallbackReason: reason,
+      };
     }
   }
 
@@ -341,15 +408,43 @@ class TeacherVoiceEngine {
     return best;
   }
 
+  private waitForVoices(timeoutMs = 450): Promise<void> {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      return Promise.resolve();
+    }
+    if (window.speechSynthesis.getVoices().length > 0) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      let finished = false;
+      const done = () => {
+        if (finished) return;
+        finished = true;
+        window.speechSynthesis.removeEventListener?.('voiceschanged', done);
+        window.clearTimeout(timer);
+        resolve();
+      };
+      const timer = window.setTimeout(done, timeoutMs);
+      window.speechSynthesis.addEventListener?.('voiceschanged', done);
+    });
+  }
+
   private async speakWithBrowserSynthesis(
     text: string,
     language: TeachingLanguage,
     myToken: number,
     callbacks: SpeakCallbacks
-  ): Promise<void> {
+  ): Promise<{ autoplayBlocked: boolean }> {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
       callbacks.onEnd?.();
-      return;
+      return { autoplayBlocked: false };
+    }
+
+    await this.waitForVoices(450);
+    if (myToken !== this.runToken) return { autoplayBlocked: false };
+
+    if (window.speechSynthesis.paused) {
+      window.speechSynthesis.resume();
     }
 
     const normalized = text.replace(/\bGURUGYAN\s+AI\b/gi, 'Guru Gyan AI');
@@ -361,6 +456,7 @@ class TeacherVoiceEngine {
     const segments = rawParts.length > 0 ? rawParts : [normalized];
 
     let startedAny = false;
+    let wasAutoplayBlocked = false;
     const t0 = performance.now();
 
     const startAmplitudeWave = () => {
@@ -404,10 +500,12 @@ class TeacherVoiceEngine {
 
         let segStarted = false;
         let settled = false;
-        const done = (wasBlocked: boolean) => {
+        let guardTimer = 0;
+        const done = (isBlocked: boolean) => {
           if (settled) return;
           settled = true;
-          resolve(wasBlocked);
+          window.clearTimeout(guardTimer);
+          resolve(isBlocked);
         };
 
         utterance.onstart = () => {
@@ -421,11 +519,29 @@ class TeacherVoiceEngine {
         };
 
         utterance.onend = () => done(false);
-        utterance.onerror = () => done(false);
-        window.speechSynthesis.speak(utterance);
+        utterance.onerror = (ev) => {
+          const errCode = (ev as SpeechSynthesisErrorEvent | undefined)?.error;
+          if (!segStarted && !startedAny && (errCode === 'not-allowed' || errCode === 'audio-busy')) {
+            callbacks.onAutoplayBlocked?.();
+            done(true);
+            return;
+          }
+          done(false);
+        };
+
+        try {
+          window.speechSynthesis.speak(utterance);
+        } catch {
+          if (!segStarted && !startedAny) {
+            callbacks.onAutoplayBlocked?.();
+            done(true);
+            return;
+          }
+          done(false);
+        }
 
         // Guard if browser blocks speechSynthesis silently before user gesture
-        window.setTimeout(() => {
+        guardTimer = window.setTimeout(() => {
           if (!segStarted && !startedAny && myToken === this.runToken) {
             callbacks.onAutoplayBlocked?.();
             done(true);
@@ -433,12 +549,16 @@ class TeacherVoiceEngine {
         }, 1600);
       });
 
-      if (blocked) break;
+      if (blocked) {
+        wasAutoplayBlocked = true;
+        break;
+      }
     }
 
     window.clearInterval(this.fallbackTimer);
     callbacks.onAmplitude?.(0);
     callbacks.onEnd?.();
+    return { autoplayBlocked: wasAutoplayBlocked };
   }
 }
 

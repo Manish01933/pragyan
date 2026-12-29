@@ -1278,6 +1278,15 @@ async function startServer() {
         });
         return;
       }
+      if (/not configured|API_KEY_INVALID|API key not valid|missing.*key/i.test(message)) {
+        res.json({
+          audioBase64: '',
+          mimeType: 'audio/wav',
+          fallback: 'browser-synthesis',
+          message: 'Using browser speech synthesis.',
+        });
+        return;
+      }
       console.error('[api/teacher/speak]', message);
       res.status(502).json({ error: message });
     }

@@ -936,6 +936,10 @@ export default function App() {
   const autoTalkTimerRef = useRef<number>(0);
   const startRecordingRef = useRef<() => Promise<void>>(async () => {});
   const welcomeTriggeredRef = useRef<boolean>(false);
+  const playOpeningWelcomeRef = useRef<(overrideLanguage?: TeachingLanguage) => Promise<void>>(
+    async () => {}
+  );
+  const introPlayedAudiblyRef = useRef<boolean>(false);
 
   useEffect(() => {
     voiceMutedRef.current = voiceMuted;
@@ -1182,17 +1186,20 @@ export default function App() {
       await teacherVoiceEngine.unlockAudio();
       const res = await speakUtterance(greeting, targetLang, 'WELCOME', 'friendly');
       if (token === sequenceTokenRef.current) {
-        if (!hasStartedCustomTopicRef.current) {
-          setShowCameraGuideCue(true);
-        }
         if (res.autoplayBlocked) {
+          setAutoplayNeedsTap(true);
+          setActiveActionLabel(copyLabels.readyStatus);
           window.setTimeout(() => {
             if (token === sequenceTokenRef.current) {
               setRobotState('IDLE');
-              setActiveActionLabel(copyLabels.readyStatus);
             }
-          }, 2800);
+          }, 2200);
         } else {
+          introPlayedAudiblyRef.current = true;
+          setAutoplayNeedsTap(false);
+          if (!hasStartedCustomTopicRef.current) {
+            setShowCameraGuideCue(true);
+          }
           setRobotState('IDLE');
           setActiveActionLabel(copyLabels.readyStatus);
         }
@@ -1200,6 +1207,8 @@ export default function App() {
     },
     [displayName, language, speakUtterance, studentRegistration?.studentName]
   );
+
+  playOpeningWelcomeRef.current = playOpeningWelcome;
 
   const handleSaveStudentRegistration = useCallback(
     async (input: StudentRegistrationFormInput): Promise<StudentRegistration> => {
@@ -1242,14 +1251,50 @@ export default function App() {
     [language, studentRegistration, user]
   );
 
+  // Trigger Professor Nova's opening intro once on startup without being cancelled by auth/profile state updates
   useEffect(() => {
-    if (welcomeTriggeredRef.current) return;
-    welcomeTriggeredRef.current = true;
     const timer = window.setTimeout(() => {
-      void playOpeningWelcome();
-    }, 650);
+      if (welcomeTriggeredRef.current || hasStartedCustomTopicRef.current || introPlayedAudiblyRef.current) {
+        return;
+      }
+      welcomeTriggeredRef.current = true;
+      void playOpeningWelcomeRef.current();
+    }, 550);
     return () => window.clearTimeout(timer);
-  }, [playOpeningWelcome]);
+  }, []);
+
+  // When a browser blocks autoplay before user interaction, unlock audio synchronously on the very first tap/key and play the intro immediately
+  useEffect(() => {
+    if (!autoplayNeedsTap) return;
+    const handleFirstGesture = (ev: Event) => {
+      if (
+        introPlayedAudiblyRef.current ||
+        hasStartedCustomTopicRef.current ||
+        voiceMutedRef.current
+      ) {
+        setAutoplayNeedsTap(false);
+        return;
+      }
+      const target = ev.target as HTMLElement | null;
+      if (
+        target &&
+        target.closest(
+          'input, textarea, select, [data-skip-intro-gesture="true"], [aria-label*="Mute"], [aria-label*="Stop"], [aria-label*="Camera"], [aria-label*="Face-to-Face"], [aria-label*="Send"], [aria-label*="microphone"], [aria-label*="Close"]'
+        )
+      ) {
+        return;
+      }
+      teacherVoiceEngine.unlockAudioSync();
+      setAutoplayNeedsTap(false);
+      void playOpeningWelcomeRef.current();
+    };
+    window.addEventListener('pointerdown', handleFirstGesture, { capture: true });
+    window.addEventListener('keydown', handleFirstGesture, { capture: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleFirstGesture, { capture: true });
+      window.removeEventListener('keydown', handleFirstGesture, { capture: true });
+    };
+  }, [autoplayNeedsTap]);
 
   const handleLanguageSwitch = useCallback(
     (nextLang: TeachingLanguage) => {
@@ -4234,8 +4279,13 @@ export default function App() {
                 {autoplayNeedsTap && !isSpeaking && (
                   <button
                     type="button"
-                    onClick={() => void playOpeningWelcome()}
-                    className="rounded bg-amber-500 px-2 py-0.5 text-[11px] font-semibold text-slate-950 hover:bg-amber-400"
+                    data-skip-intro-gesture="true"
+                    onClick={() => {
+                      teacherVoiceEngine.unlockAudioSync();
+                      setAutoplayNeedsTap(false);
+                      void playOpeningWelcome();
+                    }}
+                    className="rounded bg-amber-400 px-2.5 py-0.5 text-[11px] font-bold text-slate-950 shadow hover:bg-amber-300"
                   >
                     {ui.hearWelcome}
                   </button>
@@ -4385,32 +4435,55 @@ export default function App() {
             />
           )}
 
+          {/* Prominent Non-Overlapping Tap-to-Hear-Intro Banner when Browser Autoplay Blocks Initial Speech */}
+          {autoplayNeedsTap && !isSpeaking && !liveTeacher.isLive && !handsFreeFaceToFace && !activeHomeworkSeq && (
+            <button
+              type="button"
+              data-skip-intro-gesture="true"
+              onClick={() => {
+                teacherVoiceEngine.unlockAudioSync();
+                setAutoplayNeedsTap(false);
+                void playOpeningWelcome();
+              }}
+              className="flex w-full items-center justify-center gap-2 rounded-xl border border-amber-400/85 bg-gradient-to-r from-[#0a2f36]/95 via-[#0f3f44]/95 to-[#0a2f36]/95 px-3 py-2 text-xs font-semibold text-amber-200 shadow-xl transition-colors hover:border-amber-300 hover:text-white"
+            >
+              <Volume2 className="h-4 w-4 shrink-0 text-amber-300" />
+              <span>
+                {language === 'Punjabi'
+                  ? 'ਪ੍ਰੋਫੈਸਰ ਨੋਵਾ ਦੀ ਜਾਣ-ਪਛਾਣ ਸੁਣਨ ਲਈ ਇੱਥੇ ਟੈਪ ਕਰੋ · Tap to Hear Intro'
+                  : language === 'Hinglish'
+                  ? 'Professor Nova ka Intro sunne ke liye tap karein · Tap to Start'
+                  : 'प्रोफ़ेसर नोवा का परिचय सुनने के लिए टैप करें · Tap to Hear Intro'}
+              </span>
+            </button>
+          )}
+
+          {/* Non-overlapping Bilingual Pointer right above the bottom bar after welcome plays */}
+          {showCameraGuideCue && !autoplayNeedsTap && !liveTeacher.isLive && !handsFreeFaceToFace && !activeHomeworkSeq && (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-400/80 bg-emerald-950/95 px-3 py-1.5 text-xs font-medium text-emerald-100 shadow-xl backdrop-blur-md">
+              <button
+                type="button"
+                onClick={handleToggleFaceToFace}
+                className="flex min-w-0 items-center gap-1.5 text-left hover:text-white"
+              >
+                <Video className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
+                <span className="truncate">
+                  बात करने के लिए नीचे Camera पर क्लिक करें · Click Camera to talk
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowCameraGuideCue(false)}
+                aria-label="Dismiss camera guide"
+                className="shrink-0 rounded p-0.5 text-emerald-300/80 hover:bg-emerald-900 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
           {/* Essential Bottom Bar: Face-to-Face (+ Live Notebook Cam) | Upload Homework | Mic | Text Input | Send | Mute | Raise Hand */}
           <div className="relative flex items-center gap-1.5 rounded-xl border border-[#2f4b43]/90 bg-[#10211c]/95 p-2 shadow-2xl sm:gap-2">
-            {/* Anchored Bilingual Pointer right above the Camera / Face-to-Face button after welcome */}
-            {showCameraGuideCue && !liveTeacher.isLive && !handsFreeFaceToFace && !activeHomeworkSeq && (
-              <div className="absolute -top-14 left-1 z-30 flex items-center gap-2 rounded-lg border border-emerald-400/80 bg-emerald-950/95 px-3 py-1.5 text-xs font-medium text-emerald-100 shadow-xl backdrop-blur-md">
-                <button
-                  type="button"
-                  onClick={handleToggleFaceToFace}
-                  className="flex items-center gap-1.5 text-left hover:text-white"
-                >
-                  <Video className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
-                  <span>
-                    बात करने के लिए नीचे Camera पर क्लिक करें · Click Camera to talk
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowCameraGuideCue(false)}
-                  aria-label="Dismiss camera guide"
-                  className="rounded p-0.5 text-emerald-300/80 hover:bg-emerald-900 hover:text-white"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-                <div className="absolute -bottom-1.5 left-5 h-3 w-3 rotate-45 border-b border-r border-emerald-400/80 bg-emerald-950" />
-              </div>
-            )}
 
             {/* 1. Prominent Face-to-Face Camera Talk Button (with automatic Hands-Free Fallback) */}
             <button
