@@ -53,7 +53,7 @@ class TeacherVoiceEngine {
   private runToken = 0;
   private activePriority = 0;
   private isCurrentlyActive = false;
-  private activeFetchController: AbortController | null = null;
+  private activeFetchControllers = new Set<AbortController>();
   private deviceListenerBound = false;
   private audioCache = new Map<string, string>();
 
@@ -179,14 +179,14 @@ class TeacherVoiceEngine {
     this.runToken++;
     this.isCurrentlyActive = false;
     this.activePriority = 0;
-    if (this.activeFetchController) {
+    for (const ctrl of this.activeFetchControllers) {
       try {
-        this.activeFetchController.abort();
+        ctrl.abort();
       } catch {
         // ignore abort errors
       }
-      this.activeFetchController = null;
     }
+    this.activeFetchControllers.clear();
     cancelAnimationFrame(this.rafId);
     window.clearInterval(this.fallbackTimer);
     window.clearTimeout(this.endDelayTimer);
@@ -210,6 +210,217 @@ class TeacherVoiceEngine {
   }
 
   private ttsQuotaCooldownUntil = 0;
+
+  private splitIntoSpeechChunks(text: string, maxChars = 240): string[] {
+    const cleaned = text.replace(/\s+/g, ' ').trim();
+    if (!cleaned) return [];
+    if (cleaned.length <= maxChars) return [cleaned];
+
+    const sentences = cleaned
+      .split(/(?<=[.!?।])\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (sentences.length <= 1) return [cleaned];
+
+    const chunks: string[] = [];
+    let current = '';
+    for (const sent of sentences) {
+      if (!current) {
+        current = sent;
+      } else if (`${current} ${sent}`.length <= maxChars) {
+        current = `${current} ${sent}`;
+      } else {
+        chunks.push(current);
+        current = sent;
+      }
+    }
+    if (current) chunks.push(current);
+    return chunks;
+  }
+
+  private async fetchTtsAudioBase64(
+    chunkText: string,
+    language: TeachingLanguage,
+    myToken: number
+  ): Promise<{
+    audioBase64: string;
+    fallback?: string;
+    quotaExceeded?: boolean;
+    message?: string;
+  }> {
+    const cacheKey = `${language}:${chunkText}`;
+    const cached = this.audioCache.get(cacheKey);
+    if (cached) {
+      return { audioBase64: cached };
+    }
+
+    const controller = new AbortController();
+    this.activeFetchControllers.add(controller);
+    const fetchTimer = window.setTimeout(() => controller.abort(), 18000);
+    let response: Response;
+    try {
+      response = await fetch('/api/teacher/speak', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({ text: chunkText, language }),
+      });
+    } finally {
+      window.clearTimeout(fetchTimer);
+      this.activeFetchControllers.delete(controller);
+    }
+
+    if (myToken !== this.runToken) {
+      return { audioBase64: '' };
+    }
+    if (!response.ok) {
+      const errBody = await response.json().catch(() => ({}));
+      throw new Error(errBody.error || `Voice server responded with ${response.status}`);
+    }
+
+    const data = (await response.json()) as {
+      audioBase64?: string;
+      fallback?: string;
+      quotaExceeded?: boolean;
+      message?: string;
+    };
+
+    if (data.audioBase64) {
+      if (this.audioCache.size >= 24) {
+        const firstKey = this.audioCache.keys().next().value;
+        if (firstKey) this.audioCache.delete(firstKey);
+      }
+      this.audioCache.set(cacheKey, data.audioBase64);
+    }
+    return {
+      audioBase64: data.audioBase64 || '',
+      fallback: data.fallback,
+      quotaExceeded: data.quotaExceeded,
+      message: data.message,
+    };
+  }
+
+  private async playDecodedBase64(
+    audioBase64: string,
+    myToken: number,
+    callbacks: SpeakCallbacks,
+    isFirstChunk: boolean,
+    isLastChunk: boolean
+  ): Promise<{ autoplayBlocked: boolean }> {
+    const binary = atob(audioBase64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+
+    const ctx = this.ensureAudioContext();
+    if (typeof ctx.setSinkId === 'function') {
+      void ctx.setSinkId('').catch(() => {});
+    }
+    if ((ctx.state as string) === 'suspended' || (ctx.state as string) === 'interrupted') {
+      await this.resumeWithTimeout(ctx, 300);
+    }
+
+    if (ctx.state !== 'running') {
+      if (myToken === this.runToken) {
+        this.isCurrentlyActive = false;
+        this.activePriority = 0;
+      }
+      callbacks.onAutoplayBlocked?.();
+      return { autoplayBlocked: true };
+    }
+
+    let decodeTimer = 0;
+    const audioBuffer = await Promise.race([
+      ctx.decodeAudioData(bytes.buffer.slice(0)),
+      new Promise<AudioBuffer>((_, reject) => {
+        decodeTimer = window.setTimeout(() => reject(new Error('Audio decode timed out')), 5000);
+      }),
+    ]).finally(() => window.clearTimeout(decodeTimer));
+    if (myToken !== this.runToken) return { autoplayBlocked: false };
+
+    // Hard-clear browser speech synthesis right before starting Web Audio buffer so both can never overlap
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
+    }
+
+    const source = ctx.createBufferSource();
+    source.buffer = audioBuffer;
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 256;
+    source.connect(analyser);
+    analyser.connect(ctx.destination);
+
+    this.activeSource = source;
+    this.analyser = analyser;
+
+    const timeData = new Uint8Array(analyser.fftSize);
+    if (isFirstChunk) {
+      callbacks.onStart?.('gemini-tts');
+    }
+
+    await new Promise<void>((resolve) => {
+      let finished = false;
+      let safetyEndTimer = 0;
+
+      const pollAmp = () => {
+        if (myToken !== this.runToken || !this.analyser || finished) return;
+        this.analyser.getByteTimeDomainData(timeData);
+        let sumSq = 0;
+        for (let i = 0; i < timeData.length; i++) {
+          const norm = (timeData[i] - 128) / 128;
+          sumSq += norm * norm;
+        }
+        const rms = Math.sqrt(sumSq / timeData.length);
+        callbacks.onAmplitude?.(Math.min(1, rms * 3.6));
+        this.rafId = requestAnimationFrame(pollAmp);
+      };
+
+      const finalizePlayback = () => {
+        if (finished) return;
+        finished = true;
+        window.clearTimeout(safetyEndTimer);
+        if (myToken !== this.runToken) {
+          resolve();
+          return;
+        }
+        cancelAnimationFrame(this.rafId);
+        this.activeSource = null;
+        if (!isLastChunk) {
+          resolve();
+          return;
+        }
+        callbacks.onAmplitude?.(0);
+        // Natural brief conversational pause after completing the full utterance
+        this.endDelayTimer = window.setTimeout(() => {
+          if (myToken !== this.runToken) {
+            resolve();
+            return;
+          }
+          this.isCurrentlyActive = false;
+          this.activePriority = 0;
+          callbacks.onEnd?.();
+          resolve();
+        }, 220);
+      };
+
+      source.onended = finalizePlayback;
+      // Mobile Chrome/Safari safety guard: never lock speaking state if OS drops onended
+      safetyEndTimer = window.setTimeout(
+        finalizePlayback,
+        Math.max(2000, Math.ceil((audioBuffer.duration + 1.8) * 1000))
+      );
+
+      source.start(0);
+      pollAmp();
+    });
+
+    return { autoplayBlocked: false };
+  }
 
   public async speak(
     text: string,
@@ -277,54 +488,39 @@ class TeacherVoiceEngine {
       };
     }
 
-    // Provider 1: Server-side Gemini 3.8 TTS -> Web Audio AnalyserNode
+    // Provider 1: Server-side Gemini 3.8 TTS ('Kore' warm human voice) with sentence chunking & background prefetch
+    // so long syllabus/homework explanations keep the EXACT SAME human voice as the welcome intro!
+    const chunks = this.splitIntoSpeechChunks(trimmed, 240);
+    let startedGemini = false;
+    let currentChunkIdx = 0;
     try {
-      const cacheKey = `${language}:${trimmed}`;
-      let audioBase64 = this.audioCache.get(cacheKey) || '';
+      let nextFetchPromise: Promise<{
+        audioBase64: string;
+        fallback?: string;
+        quotaExceeded?: boolean;
+        message?: string;
+      }> | null = this.fetchTtsAudioBase64(chunks[0], language, myToken);
 
-      if (!audioBase64) {
-        const controller = new AbortController();
-        this.activeFetchController = controller;
-        const fetchTimer = window.setTimeout(() => controller.abort(), 8000);
-        let response: Response;
-        try {
-          response = await fetch('/api/teacher/speak', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal: controller.signal,
-            body: JSON.stringify({ text: trimmed, language }),
-          });
-        } finally {
-          window.clearTimeout(fetchTimer);
-          if (this.activeFetchController === controller) {
-            this.activeFetchController = null;
-          }
-        }
-
+      for (let i = 0; i < chunks.length; i++) {
+        currentChunkIdx = i;
         if (myToken !== this.runToken) return { provider: 'gemini-tts' };
-        if (!response.ok) {
-          const errBody = await response.json().catch(() => ({}));
-          throw new Error(errBody.error || `Voice server responded with ${response.status}`);
-        }
-
-        const data = (await response.json()) as {
-          audioBase64?: string;
-          fallback?: string;
-          quotaExceeded?: boolean;
-          message?: string;
-        };
+        const data = await nextFetchPromise!;
+        if (myToken !== this.runToken) return { provider: 'gemini-tts' };
 
         if (data.fallback === 'browser-synthesis' || data.quotaExceeded || !data.audioBase64) {
-          // Cooldown avoids extra network roundtrips that can break mobile gesture-locked speechSynthesis
-          this.ttsQuotaCooldownUntil = Date.now() + 5 * 60 * 1000;
+          // Only apply longer cooldown on real quota exhaustion; never poison future speech on a transient glitch
           if (data.quotaExceeded) {
+            this.ttsQuotaCooldownUntil = Date.now() + 90 * 1000;
             callbacks.onFallbackNotice?.(
               data.message ||
                 'Gemini TTS free-tier daily quota reached. Using browser speech synthesis—select a billing-enabled API key in Settings > Secrets for higher TTS quota.'
             );
+          } else if (data.fallback === 'browser-synthesis') {
+            this.ttsQuotaCooldownUntil = Date.now() + 30 * 1000;
           }
+          const remainingText = chunks.slice(i).join(' ');
           const browserRes = await this.speakWithBrowserSynthesis(
-            trimmed,
+            remainingText,
             language,
             myToken,
             callbacks
@@ -336,127 +532,40 @@ class TeacherVoiceEngine {
           };
         }
 
-        audioBase64 = data.audioBase64;
-        if (this.audioCache.size >= 16) {
-          const firstKey = this.audioCache.keys().next().value;
-          if (firstKey) this.audioCache.delete(firstKey);
-        }
-        this.audioCache.set(cacheKey, audioBase64);
-      }
+        // Prefetch the next sentence chunk while this chunk plays so transitions are seamless
+        nextFetchPromise =
+          i + 1 < chunks.length
+            ? this.fetchTtsAudioBase64(chunks[i + 1], language, myToken).catch((e) => ({
+                audioBase64: '',
+                fallback: undefined,
+                quotaExceeded: false,
+                message: e instanceof Error ? e.message : 'Chunk TTS unavailable',
+              }))
+            : null;
 
-      const binary = atob(audioBase64);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) {
-        bytes[i] = binary.charCodeAt(i);
-      }
-
-      const ctx = this.ensureAudioContext();
-      if (typeof ctx.setSinkId === 'function') {
-        void ctx.setSinkId('').catch(() => {});
-      }
-      if ((ctx.state as string) === 'suspended' || (ctx.state as string) === 'interrupted') {
-        await this.resumeWithTimeout(ctx, 300);
-      }
-
-      if (ctx.state !== 'running') {
-        if (myToken === this.runToken) {
-          this.isCurrentlyActive = false;
-          this.activePriority = 0;
-        }
-        callbacks.onAutoplayBlocked?.();
-        return { provider: 'gemini-tts', autoplayBlocked: true };
-      }
-
-      let decodeTimer = 0;
-      const audioBuffer = await Promise.race([
-        ctx.decodeAudioData(bytes.buffer.slice(0)),
-        new Promise<AudioBuffer>((_, reject) => {
-          decodeTimer = window.setTimeout(() => reject(new Error('Audio decode timed out')), 4000);
-        }),
-      ]).finally(() => window.clearTimeout(decodeTimer));
-      if (myToken !== this.runToken) return { provider: 'gemini-tts' };
-
-      // Hard-clear browser speech synthesis right before starting Web Audio buffer so both can never overlap
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        try {
-          window.speechSynthesis.cancel();
-        } catch {
-          // ignore
-        }
-      }
-
-      const source = ctx.createBufferSource();
-      source.buffer = audioBuffer;
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
-      source.connect(analyser);
-      analyser.connect(ctx.destination);
-
-      this.activeSource = source;
-      this.analyser = analyser;
-
-      const timeData = new Uint8Array(analyser.fftSize);
-      callbacks.onStart?.('gemini-tts');
-
-      await new Promise<void>((resolve) => {
-        let finished = false;
-        let safetyEndTimer = 0;
-
-        const pollAmp = () => {
-          if (myToken !== this.runToken || !this.analyser || finished) return;
-          this.analyser.getByteTimeDomainData(timeData);
-          let sumSq = 0;
-          for (let i = 0; i < timeData.length; i++) {
-            const norm = (timeData[i] - 128) / 128;
-            sumSq += norm * norm;
-          }
-          const rms = Math.sqrt(sumSq / timeData.length);
-          callbacks.onAmplitude?.(Math.min(1, rms * 3.6));
-          this.rafId = requestAnimationFrame(pollAmp);
-        };
-
-        const finalizePlayback = () => {
-          if (finished) return;
-          finished = true;
-          window.clearTimeout(safetyEndTimer);
-          if (myToken !== this.runToken) {
-            resolve();
-            return;
-          }
-          cancelAnimationFrame(this.rafId);
-          this.activeSource = null;
-          callbacks.onAmplitude?.(0);
-          // Natural brief conversational pause after completing an utterance
-          this.endDelayTimer = window.setTimeout(() => {
-            if (myToken !== this.runToken) {
-              resolve();
-              return;
-            }
-            this.isCurrentlyActive = false;
-            this.activePriority = 0;
-            callbacks.onEnd?.();
-            resolve();
-          }, 260);
-        };
-
-        source.onended = finalizePlayback;
-        // Mobile Chrome/Safari safety guard: never lock speaking state if OS drops onended
-        safetyEndTimer = window.setTimeout(
-          finalizePlayback,
-          Math.max(2000, Math.ceil((audioBuffer.duration + 1.8) * 1000))
+        const playRes = await this.playDecodedBase64(
+          data.audioBase64,
+          myToken,
+          callbacks,
+          !startedGemini,
+          i === chunks.length - 1
         );
-
-        source.start(0);
-        pollAmp();
-      });
+        startedGemini = true;
+        if (playRes.autoplayBlocked) {
+          return { provider: 'gemini-tts', autoplayBlocked: true };
+        }
+      }
 
       return { provider: 'gemini-tts' };
     } catch (err) {
       if (myToken !== this.runToken) return { provider: 'gemini-tts' };
       const reason = err instanceof Error ? err.message : 'AI voice temporarily unavailable';
-      callbacks.onFallbackNotice?.(reason);
+      if (!startedGemini) {
+        callbacks.onFallbackNotice?.(reason);
+      }
+      const remainingText = chunks.slice(currentChunkIdx).join(' ');
       const browserRes = await this.speakWithBrowserSynthesis(
-        trimmed,
+        remainingText,
         language,
         myToken,
         callbacks

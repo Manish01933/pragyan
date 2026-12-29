@@ -1914,7 +1914,7 @@ export async function synthesizeTeacherSpeech(
                 },
               },
             }),
-            9000,
+            18000,
             modelName
           ),
         0

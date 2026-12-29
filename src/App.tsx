@@ -1215,6 +1215,7 @@ export default function App() {
       if (
         !isManualTap &&
         (isLiveRef.current ||
+          introPlayedAudiblyRef.current ||
           hasStartedCustomTopicRef.current ||
           activeHomeworkSeqRef.current ||
           teacherVoiceEngine.isSpeaking())
@@ -1236,7 +1237,8 @@ export default function App() {
         token !== sequenceTokenRef.current ||
         isLiveRef.current ||
         (!isManualTap &&
-          (hasStartedCustomTopicRef.current ||
+          (introPlayedAudiblyRef.current ||
+            hasStartedCustomTopicRef.current ||
             activeHomeworkSeqRef.current ||
             teacherVoiceEngine.getActivePriority() > 1))
       ) {
@@ -1365,7 +1367,7 @@ export default function App() {
       if (
         target &&
         target.closest(
-          'button, a, [role="button"], input, textarea, select, [data-skip-intro-gesture="true"]'
+          'button, a, [role="button"], [role="dialog"], [aria-modal="true"], aside, input, textarea, select, [data-skip-intro-gesture="true"]'
         )
       ) {
         return;
@@ -1689,7 +1691,10 @@ export default function App() {
       setIsSpeaking(false);
 
       await teacherVoiceEngine.unlockAudio();
+      introPlayedAudiblyRef.current = true;
       hasStartedCustomTopicRef.current = true;
+      setAutoplayNeedsTap(false);
+      setIntroHasStartedSpeaking(true);
       setQuestionInput('');
       setBannerNotice(null);
       if (fromVoice) setLastRecognizedQuestion(cleanQ);
@@ -2284,7 +2289,10 @@ export default function App() {
       sequenceTokenRef.current++;
       teacherVoiceEngine.stop();
       setShowCameraGuideCue(false);
+      introPlayedAudiblyRef.current = true;
       hasStartedCustomTopicRef.current = true;
+      setAutoplayNeedsTap(false);
+      setIntroHasStartedSpeaking(true);
       setTeachingMode('HOMEWORK');
 
       setActiveHomeworkSeq({
@@ -2477,7 +2485,12 @@ export default function App() {
       clearSeqCountdown();
       const introToken = ++seqRunTokenRef.current;
       sequenceTokenRef.current++;
+      window.clearTimeout(autoTalkTimerRef.current);
+      teacherVoiceEngine.stop();
+      introPlayedAudiblyRef.current = true;
       hasStartedCustomTopicRef.current = true;
+      setAutoplayNeedsTap(false);
+      setIntroHasStartedSpeaking(true);
       setShowCameraGuideCue(false);
       setActiveHomeworkSeq({
         record: savedRecord,
@@ -2488,7 +2501,7 @@ export default function App() {
       });
 
       await teacherVoiceEngine.unlockAudio();
-      await speakUtterance(plan.introSpeech, language, 'SPEAKING', 'friendly');
+      await speakUtterance(plan.introSpeech, language, 'SPEAKING', 'friendly', 'normal', true);
       if (seqRunTokenRef.current !== introToken) return;
       void runSequentialHomeworkItem(savedRecord, 0, false);
     },
@@ -3091,6 +3104,13 @@ export default function App() {
 
   const handleAddSyllabus = useCallback(
     (created: StudentSyllabus) => {
+      sequenceTokenRef.current++;
+      introPlayedAudiblyRef.current = true;
+      hasStartedCustomTopicRef.current = true;
+      setAutoplayNeedsTap(false);
+      setIntroHasStartedSpeaking(true);
+      setShowCameraGuideCue(false);
+      teacherVoiceEngine.stop();
       setSyllabi((prev) => [created, ...prev]);
       setActiveSyllabusId(created.id);
       setBannerNotice(
