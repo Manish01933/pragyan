@@ -5,7 +5,7 @@ import type {
   RobotGesture,
   TeachingAction,
   TeachingActionType,
-} from '../types/classroom';
+} from '../types/classroom.ts';
 
 export const SUPPORTED_WHITEBOARD_COMMANDS: TeachingActionType[] = [
   'SPEAK',

@@ -3,7 +3,7 @@ import {
   SUPPORTED_DIAGRAM_TYPES,
   SUPPORTED_WHITEBOARD_COMMANDS,
   validateWhiteboardActionSequence,
-} from '../lib/whiteboardActionEngine';
+} from '../lib/whiteboardActionEngine.ts';
 import type {
   ActiveSyllabusContext,
   AutonomousDifficulty,
@@ -23,11 +23,15 @@ import type {
   TeachingAnalysisMetadata,
   TeachingLanguage,
   TeachingMode,
-} from '../types/classroom';
+} from '../types/classroom.ts';
 import {
   formatCurriculumRagPrompt,
   retrieveApprovedCurriculumChunks,
 } from './curriculumRag.ts';
+import {
+  generateOpenRouterJson,
+  isOpenRouterConfigured,
+} from './openRouterService.ts';
 
 function getApiKey(): string {
   const key = process.env.GEMINI_API_KEY;
@@ -883,7 +887,6 @@ MANDATORY AUTONOMOUS EXECUTION IN THIS SINGLE RESPONSE (NEVER wait for student t
 export async function generateTeachingSequence(
   input: TeacherPromptInput
 ): Promise<TeacherLessonResponse> {
-  const ai = getAiClient();
   const mode = input.teachingMode || 'EXPLAIN';
   const effectiveLanguage = detectEffectiveLanguage(input.question, input.language);
   const turnInfo = classifyAutonomousTurn(input.question, input.autonomousSession);
@@ -1024,16 +1027,55 @@ AUTHENTIC HUMAN TEACHER & STRICT HONESTY RULES:
     .filter(Boolean)
     .join('\n\n');
 
-  const response = await generateJsonWithModelFallback(
-    ai,
-    userPrompt,
-    systemInstruction,
-    TEACHING_RESPONSE_SCHEMA
-  );
+  let rawText = '';
+  if (isOpenRouterConfigured()) {
+    try {
+      const schemaHint = [
+        'Return a JSON object with keys:',
+        '- "topic" (string)',
+        '- "summary" (string)',
+        '- "conversationPhase" ("welcome"|"ask_topic"|"teaching"|"evaluating")',
+        '- "suggestedTopics" (string[])',
+        '- "analysis" ({ detectedClassLevel, subject, topic, struggleConcept, difficulty, lessonPlanSteps: string[], currentStepNumber, totalSteps, studentEvaluation? })',
+        '- "autonomousUpdate" ({ nextState, mode, intent, subject, topic, difficulty, currentQuestionNumber, totalQuestions, wasAnswerAttempt?, isCorrect?, marksAwarded?, explanationGiven?, preserveCurrentQuestion?, sessionComplete?, nextQuestion? })',
+        '- "actions" (non-empty array of objects each with "type" from: CLEAR_BOARD, WRITE_TEXT, WRITE_FORMULA, SHOW_STEP, DRAW_DIAGRAM, DRAW_TRIANGLE, DRAW_GRAPH, DRAW_LINE, DRAW_SHAPE, INSERT_LABEL, SHOW_IMAGE, HIGHLIGHT, ERASE, ANIMATE_OBJECT, SPEAK, ASK_QUESTION, WAIT_FOR_ANSWER, EXPLAIN_NEXT_STEP; plus optional speech, text, title, stepNumber, color, emphasis, diagram, question, choices, correctChoiceIndex, expectedAnswerHint, robotEmotion, robotGesture)',
+        '- "followUpSuggestions" (string[])',
+        '- "practiceQuestions" (string[])',
+      ].join('\n');
 
-  const rawText = (response.text ?? '').trim();
+      const openRouterRes = await generateOpenRouterJson({
+        systemInstruction: `${systemInstruction}\n\n${schemaHint}`,
+        userPrompt,
+        maxTokens: 2800,
+        temperature: 0.35,
+        maxAttempts: 3,
+        validator: (obj) =>
+          typeof obj.topic === 'string' &&
+          Array.isArray(obj.actions) &&
+          obj.actions.length > 0,
+      });
+      rawText = openRouterRes.text;
+    } catch (orErr) {
+      console.warn(
+        '[geminiTeacher] OpenRouter free models unavailable, falling back to Gemini:',
+        orErr instanceof Error ? orErr.message : orErr
+      );
+    }
+  }
+
   if (!rawText) {
-    throw new Error('Gemini returned an empty teaching response.');
+    const ai = getAiClient();
+    const response = await generateJsonWithModelFallback(
+      ai,
+      userPrompt,
+      systemInstruction,
+      TEACHING_RESPONSE_SCHEMA
+    );
+    rawText = (response.text ?? '').trim();
+  }
+
+  if (!rawText) {
+    throw new Error('AI teacher returned an empty teaching response.');
   }
 
   const parsed = JSON.parse(rawText) as TeacherLessonResponse;

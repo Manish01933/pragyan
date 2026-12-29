@@ -3,7 +3,7 @@ import {
   SUPPORTED_DIAGRAM_TYPES,
   SUPPORTED_WHITEBOARD_COMMANDS,
   validateWhiteboardActionSequence,
-} from '../lib/whiteboardActionEngine';
+} from '../lib/whiteboardActionEngine.ts';
 import type {
   ActiveSyllabusContext,
   GradeLevel,
@@ -13,7 +13,11 @@ import type {
   TeachingLanguage,
   TutorQuizQuestion,
   VivaQuestionEvaluation,
-} from '../types/classroom';
+} from '../types/classroom.ts';
+import {
+  generateOpenRouterJson,
+  isOpenRouterConfigured,
+} from './openRouterService.ts';
 
 let cachedTutorAi: GoogleGenAI | null = null;
 
@@ -61,6 +65,28 @@ async function callGeminiJson(
   systemInstruction: string,
   responseSchema: unknown
 ): Promise<string> {
+  if (typeof contents === 'string' && isOpenRouterConfigured()) {
+    try {
+      const schemaSummary =
+        responseSchema && typeof responseSchema === 'object'
+          ? `\nExpected JSON schema structure:\n${JSON.stringify(responseSchema).slice(0, 1800)}`
+          : '';
+      const orRes = await generateOpenRouterJson({
+        systemInstruction: `${systemInstruction}${schemaSummary}`,
+        userPrompt: contents,
+        maxTokens: 2400,
+        temperature: 0.35,
+        maxAttempts: 3,
+      });
+      if (orRes.text) return orRes.text;
+    } catch (err) {
+      console.warn(
+        '[geminiTutorSuite] OpenRouter free fallback -> Gemini:',
+        err instanceof Error ? err.message : err
+      );
+    }
+  }
+
   const ai = getTutorAi();
   try {
     const res = await retryTransient(

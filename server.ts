@@ -27,6 +27,15 @@ import {
   runPipelineForTarget,
   startCurriculumScheduler,
 } from './src/server/syllabusScheduler.ts';
+import {
+  benchmarkFreeModels,
+  getOpenRouterAdminOverview,
+  getOpenRouterPublicStatus,
+  isOpenRouterConfigured,
+  setPinnedOpenRouterModel,
+  startOpenRouterModelSync,
+  syncOpenRouterFreeModels,
+} from './src/server/openRouterService.ts';
 import type {
   CurriculumBoardId,
   CurriculumType,
@@ -760,11 +769,63 @@ async function startServer() {
     fs.createReadStream(safePath).pipe(res);
   });
 
+  // ============================================================================
+  // OpenRouter Free Models Auto-Discovery, Speed Ranking & Admin Controls
+  // ============================================================================
+
+  // Public non-secret status summary
+  app.get('/api/openrouter/status', (_req, res) => {
+    res.json(getOpenRouterPublicStatus());
+  });
+
+  // Admin-only full ranked catalog & telemetry
+  app.get('/api/openrouter/admin/models', requireVerifiedAdmin, (_req, res) => {
+    res.json(getOpenRouterAdminOverview());
+  });
+
+  app.post('/api/openrouter/admin/sync', requireVerifiedAdmin, async (_req, res) => {
+    const syncLog = await syncOpenRouterFreeModels('manual');
+    res.json({
+      syncLog,
+      overview: getOpenRouterAdminOverview(),
+    });
+  });
+
+  app.post('/api/openrouter/admin/benchmark', requireVerifiedAdmin, async (req, res) => {
+    try {
+      const maxModels = Math.min(14, Math.max(1, Number(req.body?.maxModels) || 10));
+      const result = await benchmarkFreeModels(maxModels);
+      res.json({
+        result,
+        overview: getOpenRouterAdminOverview(),
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Speed benchmark failed.';
+      res.status(400).json({ error: message });
+    }
+  });
+
+  app.post('/api/openrouter/admin/prefer', requireVerifiedAdmin, (req, res) => {
+    try {
+      const rawId = req.body?.modelId;
+      const modelId = rawId === null || rawId === '' ? null : typeof rawId === 'string' ? rawId : null;
+      const status = setPinnedOpenRouterModel(modelId);
+      res.json({ status, overview: getOpenRouterAdminOverview() });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not update preferred model.';
+      res.status(400).json({ error: message });
+    }
+  });
+
   // Health & room list endpoints
   app.get('/api/health', (_req, res) => {
+    const orStatus = getOpenRouterPublicStatus();
     res.json({
       status: 'ok',
       hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
+      hasOpenRouterKey: isOpenRouterConfigured(),
+      openRouterFreeModels: orStatus.activeFreeModels,
+      openRouterPreferredModel: orStatus.preferredModelId,
       activeRooms: rooms.size,
       phase: 5,
     });
@@ -1683,6 +1744,7 @@ async function startServer() {
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`GURUGYAN AI server listening on http://0.0.0.0:${PORT}`);
     startCurriculumScheduler();
+    startOpenRouterModelSync();
   });
 }
 

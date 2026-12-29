@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CalendarDays,
+  Cpu,
   Download,
   FileDown,
   FileText,
@@ -28,6 +29,7 @@ import {
   generateStudentIdPdf,
 } from '../lib/studentIdPdf';
 import { AdminCurriculumEngineTab } from './AdminCurriculumEngineTab';
+import { AdminOpenRouterTab } from './AdminOpenRouterTab';
 
 interface AdminDashboardModalProps {
   open: boolean;
@@ -84,7 +86,7 @@ export function AdminDashboardModal({
   const [batchLoadingDate, setBatchLoadingDate] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   const [previewMode, setPreviewMode] = useState<'image' | 'pdf'>('image');
-  const [activeAdminTab, setActiveAdminTab] = useState<'students' | 'curriculum'>('students');
+  const [activeAdminTab, setActiveAdminTab] = useState<'students' | 'curriculum' | 'ai_models'>('students');
 
   const loadRegistrations = useCallback(async () => {
     if (!authorized) return;
@@ -250,14 +252,18 @@ export function AdminDashboardModal({
             </div>
             <div>
               <h2 className="font-display text-base font-bold text-white sm:text-lg">
-                {activeAdminTab === 'curriculum'
+                {activeAdminTab === 'ai_models'
+                  ? 'Admin Portal · Free AI Models (OpenRouter)'
+                  : activeAdminTab === 'curriculum'
                   ? 'Admin Portal · Autonomous Syllabus Engine'
                   : isHindi
                   ? 'Admin पोर्टल · Student ID PDF फ़ॉर्म'
                   : 'Admin Portal · Student ID PDFs'}
               </h2>
               <p className="text-[11px] text-slate-400">
-                {activeAdminTab === 'curriculum'
+                {activeAdminTab === 'ai_models'
+                  ? 'Auto-discovered free models ranked fastest-first with automatic future model syncing'
+                  : activeAdminTab === 'curriculum'
                   ? 'Official board discovery, verified PDF storage, AI extraction & Nova RAG approval'
                   : isHindi
                   ? 'तारीख के अनुसार सभी छात्रों के रजिस्ट्रेशन फ़ॉर्म देखें व PDF डाउनलोड करें'
@@ -364,10 +370,24 @@ export function AdminDashboardModal({
                 <ShieldCheck className="h-3.5 w-3.5" />
                 <span>Syllabus Discovery & Approval</span>
               </button>
+              <button
+                type="button"
+                onClick={() => setActiveAdminTab('ai_models')}
+                className={`flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-bold transition-colors ${
+                  activeAdminTab === 'ai_models'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'border border-teal-800 bg-[#04141b] text-slate-200 hover:border-amber-400/50'
+                }`}
+              >
+                <Cpu className="h-3.5 w-3.5" />
+                <span>Free AI Models</span>
+              </button>
             </div>
 
             {activeAdminTab === 'curriculum' ? (
               <AdminCurriculumEngineTab user={user} />
+            ) : activeAdminTab === 'ai_models' ? (
+              <AdminOpenRouterTab user={user} />
             ) : (
               <>
             {/* Stats + Filter Toolbar */}

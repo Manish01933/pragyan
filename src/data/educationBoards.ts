@@ -4,7 +4,7 @@ import type {
   DomainTrustTier,
   EducationBoardDef,
   StreamType,
-} from '../types/curriculumEngine';
+} from '../types/curriculumEngine.ts';
 
 export const ACADEMIC_SESSIONS: string[] = [
   '2026-27',
