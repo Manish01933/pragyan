@@ -792,12 +792,15 @@ export default function App() {
     paused: boolean;
     isTeachingItem: boolean;
     isReplay: boolean;
+    waitingForUnderstanding?: boolean;
   } | null>(null);
   const [seqCountdownSec, setSeqCountdownSec] = useState<number | null>(null);
   const seqRunTokenRef = useRef<number>(0);
   const seqCountdownTimerRef = useRef<number>(0);
   const activeHomeworkSeqRef = useRef(activeHomeworkSeq);
   activeHomeworkSeqRef.current = activeHomeworkSeq;
+  const confirmSeqUnderstoodRef = useRef<() => void>(() => {});
+  const repeatSeqItemRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     try {
@@ -1559,12 +1562,42 @@ export default function App() {
       const cleanQ = rawQuestion.trim();
       if (!cleanQ || isThinking) return;
 
-      // Immediately stop any active teacher speech and pause sequential homework auto-continue if active
+      // If Professor Nova just paused after a homework question to check understanding, handle quick natural replies directly!
+      const hwSeqNow = activeHomeworkSeqRef.current;
+      if (hwSeqNow?.waitingForUnderstanding) {
+        const lower = cleanQ.toLowerCase();
+        const wordCount = cleanQ.split(/\s+/).length;
+        const confirmsUnderstood =
+          wordCount <= 8 &&
+          /(\bsamajh\s*(aa|a)\s*gay|\bsamajh\s*gaya|\bsamajh\s*gayi|\bunderstood\b|\bgot it\b|\bclear hai\b|\ball clear\b|\baage\s*badh|\baage\s*chalo|\bnext\b|\bhaan\b|\bha ji\b|\byes\b|\bokay\b|\bok\b|समझ\s*आ\s*गया|समझ\s*आ\s*गई|आगे\s*बढ़|अगला|हाँ|ਹਾਂ|ਸਮਝ\s*ਆ\s*ਗਿਆ|ਅੱਗੇ\s*ਵਧ)/i.test(
+            lower
+          ) &&
+          !/(nahi|nahin|not|no|नहीं|ਨਹੀਂ)/i.test(lower);
+        const saysNotUnderstood =
+          wordCount <= 10 &&
+          /(\bsamajh\s*nahi|\bnahi\s*samajh|\bnot\s*clear|\bdidn'?t\s*understand|\bdid\s*not\s*understand|\brepeat\b|\bdobara\b|\bdubara\b|\bphir\s*se\b|\bfir\s*se\b|\bexplain\s*again\b|समझ\s*नहीं|दोबारा|फिर\s*से|ਸਮਝ\s*ਨਹੀਂ|ਦੁਬਾਰਾ)/i.test(
+            lower
+          );
+        if (confirmsUnderstood) {
+          setQuestionInput('');
+          confirmSeqUnderstoodRef.current();
+          return;
+        }
+        if (saysNotUnderstood) {
+          setQuestionInput('');
+          repeatSeqItemRef.current();
+          return;
+        }
+      }
+
+      // Immediately stop any active teacher speech and pause sequential homework if student asks a specific doubt
       sequenceTokenRef.current++;
       seqRunTokenRef.current++;
       window.clearInterval(seqCountdownTimerRef.current);
       setSeqCountdownSec(null);
-      setActiveHomeworkSeq((prev) => (prev ? { ...prev, paused: true, isTeachingItem: false } : null));
+      setActiveHomeworkSeq((prev) =>
+        prev ? { ...prev, paused: true, isTeachingItem: false, waitingForUnderstanding: false } : null
+      );
       window.clearTimeout(autoTalkTimerRef.current);
       teacherVoiceEngine.stop();
       setIsSpeaking(false);
@@ -2145,6 +2178,7 @@ export default function App() {
         paused: false,
         isTeachingItem: true,
         isReplay,
+        waitingForUnderstanding: false,
       });
 
       const prefix = record.uploadKind === 'syllabus' ? `Topic ${item.index}` : `Q${item.index}`;
@@ -2158,7 +2192,7 @@ export default function App() {
         lessonPlanSteps: record.items.map((it) => `${record.uploadKind === 'syllabus' ? 'Topic' : 'Q'}${it.index}: ${it.questionOrTopic.slice(0, 48)}`),
       }));
 
-      // Step 1: Write/draw cleanly on the 3D blackboard when this item benefits from board explanation
+      // Step 1: Write/draw cleanly on the 3D blackboard at a calm, readable teacher pace
       if (item.needsBoard && item.boardActions.length > 0) {
         setCameraPreset('classroom');
         setRobotState('WRITING');
@@ -2169,7 +2203,7 @@ export default function App() {
           if (act.robotGesture) {
             setRobotState(mapGestureToAnimationState(act.robotGesture, false, 'explaining'));
           }
-          await new Promise((r) => window.setTimeout(r, 260));
+          await new Promise((r) => window.setTimeout(r, 650));
         }
       } else {
         setCameraPreset('teacher');
@@ -2207,7 +2241,36 @@ export default function App() {
 
       if (seqRunTokenRef.current !== runToken) return;
 
-      // Step 3: Mark item completed and persist progress to Homework History
+      // Step 3: Warmly check understanding like a real teacher and wait for student response before moving on
+      const activeLang = record.language || language;
+      const isLastItem = index >= record.items.length - 1;
+      const checkInLine =
+        activeLang === 'Punjabi'
+          ? isLastItem
+            ? 'ਕੀ ਤੁਹਾਨੂੰ ਇਹ ਆਖਰੀ ਸਵਾਲ ਚੰਗੀ ਤਰ੍ਹਾਂ ਸਮਝ ਆ ਗਿਆ? ਜੇ ਸਮਝ ਆ ਗਿਆ ਤਾਂ ਦੱਸੋ, ਅਤੇ ਜੇ ਕਿਤੇ ਵੀ ਸਮਝ ਨਹੀਂ ਆ ਰਿਹਾ ਤਾਂ ਮੈਨੂੰ ਜ਼ਰੂਰ ਦੱਸੋ — ਮੈਂ ਦੁਬਾਰਾ ਸਮਝਾ ਦਿਆਂਗੀ!'
+            : 'ਕੀ ਤੁਹਾਨੂੰ ਇਹ ਸਵਾਲ ਚੰਗੀ ਤਰ੍ਹਾਂ ਸਮਝ ਆ ਗਿਆ? ਜੇ ਸਮਝ ਆ ਗਿਆ ਹੈ ਤਾਂ ਦੱਸੋ, ਆਪਾਂ ਅੱਗੇ ਵਧੀਏ — ਅਤੇ ਜੇ ਸਮਝ ਨਹੀਂ ਆ ਰਿਹਾ ਤਾਂ ਮੈਨੂੰ ਜ਼ਰੂਰ ਦੱਸੋ!'
+          : activeLang === 'Hinglish'
+          ? isLastItem
+            ? 'Kya aapko ye aakhiri sawal achhe se samajh aa gaya? Agar samajh aa gaya hai to batayein, aur agar kahin samajh nahi aa raha to mujhe zaroor batayein — main dobara samjha doongi!'
+            : 'Kya aapko ye sawal achhe se samajh aa gaya? Agar samajh aa gaya hai to batayein, hum aage badhte hain — aur agar aapko samajh nahi aa raha hai to mujhe zaroor batayein!'
+          : isLastItem
+          ? 'क्या आपको यह आखिरी सवाल अच्छे से समझ आ गया? अगर समझ आ गया है तो बताएं, और अगर कहीं भी समझ नहीं आ रहा है तो मुझे ज़रूर बताएं — मैं दोबारा आसान तरीके से समझा दूँगी!'
+          : 'क्या आपको यह सवाल अच्छे से समझ आ गया? अगर समझ आ गया है तो बताएं, हम आगे बढ़ते हैं — और अगर आपको समझ नहीं आ रहा है तो मुझे ज़रूर बताएं!';
+
+      setConversationTurns((prev) => [
+        ...prev.slice(-24),
+        {
+          id: `hw-check-${Date.now()}-${index}`,
+          role: 'teacher',
+          text: checkInLine,
+          timestamp: Date.now(),
+        },
+      ]);
+
+      await speakUtterance(checkInLine, activeLang, 'SPEAKING', 'friendly');
+      if (seqRunTokenRef.current !== runToken) return;
+
+      // Mark item completed and persist progress to Homework History
       const nextItems = record.items.map((it, idx) =>
         idx === index ? { ...it, completed: true } : it
       );
@@ -2223,7 +2286,16 @@ export default function App() {
         persistHomeworkRecord(updatedRecord, false);
       }
 
-      const isLastItem = index >= updatedRecord.items.length - 1;
+      setSeqCountdownSec(null);
+      setRobotState('LISTENING');
+      setRobotEmotion('curious');
+      setActiveActionLabel(
+        activeLang === 'Hindi'
+          ? 'समझ आ गया? बताएं या डाउट पूछें'
+          : activeLang === 'Punjabi'
+          ? 'ਸਮਝ ਆ ਗਿਆ? ਦੱਸੋ ਜਾਂ ਸਵਾਲ ਪੁੱਛੋ'
+          : 'Got it? Tap Next or tell me if unclear'
+      );
 
       setActiveHomeworkSeq((prev) =>
         prev
@@ -2231,50 +2303,14 @@ export default function App() {
               ...prev,
               record: updatedRecord,
               currentIndex: index,
+              paused: false,
               isTeachingItem: false,
+              waitingForUnderstanding: true,
             }
           : null
       );
-
-      if (isLastItem) {
-        setRobotState('CELEBRATING');
-        setRobotEmotion('celebrating');
-        setActiveActionLabel(
-          language === 'Hindi'
-            ? 'होमवर्क पूर्ण · हिस्ट्री में सेव'
-            : 'Homework finished · Saved to History'
-        );
-        if (!isReplay && user) {
-          void incrementStudentCounter(user.uid, 'lessonsCompleted')
-            .then(() =>
-              setStats((prev) => ({ ...prev, lessonsCompleted: prev.lessonsCompleted + 1 }))
-            )
-            .catch(() => {});
-        }
-        return;
-      }
-
-      // Step 4: Brief 4-second pause with visible countdown, then auto-continue to next item!
-      setRobotState('IDLE');
-      setRobotEmotion('friendly');
-      let remaining = 4;
-      setSeqCountdownSec(remaining);
-      seqCountdownTimerRef.current = window.setInterval(() => {
-        if (seqRunTokenRef.current !== runToken) {
-          window.clearInterval(seqCountdownTimerRef.current);
-          return;
-        }
-        remaining -= 1;
-        if (remaining <= 0) {
-          window.clearInterval(seqCountdownTimerRef.current);
-          setSeqCountdownSec(null);
-          void runSequentialHomeworkItem(updatedRecord, index + 1, isReplay);
-        } else {
-          setSeqCountdownSec(remaining);
-        }
-      }, 1000);
     },
-    [clearSeqCountdown, language, persistHomeworkRecord, speakUtterance, user]
+    [clearSeqCountdown, language, persistHomeworkRecord, speakUtterance]
   );
 
   const handleHomeworkSequenceReady = useCallback(
@@ -2378,6 +2414,47 @@ export default function App() {
     const nextIdx = Math.min(cur.record.items.length - 1, cur.currentIndex + 1);
     void runSequentialHomeworkItem(cur.record, nextIdx, cur.isReplay);
   }, [runSequentialHomeworkItem]);
+
+  const handleConfirmSeqUnderstood = useCallback(() => {
+    const cur = activeHomeworkSeqRef.current;
+    if (!cur) return;
+    const isLast = cur.currentIndex >= cur.record.items.length - 1;
+    if (!isLast) {
+      void runSequentialHomeworkItem(cur.record, cur.currentIndex + 1, cur.isReplay);
+      return;
+    }
+    // Finish last item warmly with celebration
+    seqRunTokenRef.current++;
+    clearSeqCountdown();
+    setSeqCountdownSec(null);
+    setActiveHomeworkSeq((prev) =>
+      prev ? { ...prev, waitingForUnderstanding: false, isTeachingItem: false, paused: false } : null
+    );
+    setRobotState('CELEBRATING');
+    setRobotEmotion('celebrating');
+    setActiveActionLabel(
+      language === 'Hindi'
+        ? 'होमवर्क पूर्ण · हिस्ट्री में सेव'
+        : 'Homework finished · Saved to History'
+    );
+    if (!cur.isReplay && user) {
+      void incrementStudentCounter(user.uid, 'lessonsCompleted')
+        .then(() =>
+          setStats((prev) => ({ ...prev, lessonsCompleted: prev.lessonsCompleted + 1 }))
+        )
+        .catch(() => {});
+    }
+    const praiseLine =
+      language === 'Punjabi'
+        ? 'ਸ਼ਾਬਾਸ਼! ਤੁਸੀਂ ਸਾਰਾ ਹੋਮਵਰਕ ਵਧੀਆ ਢੰਗ ਨਾਲ ਸਮਝ ਕੇ ਪੂਰਾ ਕਰ ਲਿਆ ਹੈ!'
+        : language === 'Hinglish'
+        ? 'Shabaash! Aapne poora homework achhe se samajh kar complete kar liya hai!'
+        : 'शाबाश! आपने पूरा होमवर्क अच्छे से समझकर पूरा कर लिया है — बहुत बढ़िया!';
+    void speakUtterance(praiseLine, cur.record.language || language, 'CELEBRATING', 'celebrating');
+  }, [clearSeqCountdown, language, runSequentialHomeworkItem, speakUtterance, user]);
+
+  confirmSeqUnderstoodRef.current = handleConfirmSeqUnderstood;
+  repeatSeqItemRef.current = handleRepeatSeqItem;
 
   const handleStopSeqSession = useCallback(() => {
     seqRunTokenRef.current++;
@@ -4427,10 +4504,12 @@ export default function App() {
               countdownSec={seqCountdownSec}
               isTeachingItem={activeHomeworkSeq.isTeachingItem}
               isReplay={activeHomeworkSeq.isReplay}
+              waitingForUnderstanding={Boolean(activeHomeworkSeq.waitingForUnderstanding)}
               language={language}
               onTogglePause={handleToggleSeqPause}
               onRepeatCurrent={handleRepeatSeqItem}
               onNextItem={handleNextSeqItem}
+              onConfirmUnderstood={handleConfirmSeqUnderstood}
               onStopSession={handleStopSeqSession}
             />
           )}
