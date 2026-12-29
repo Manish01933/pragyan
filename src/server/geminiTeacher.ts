@@ -131,6 +131,45 @@ async function withGeminiRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise
   throw lastError;
 }
 
+function safeParseJson<T>(raw: string): T {
+  const trimmed = (raw || '').trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : trimmed;
+  try {
+    return JSON.parse(candidate) as T;
+  } catch {
+    const firstBrace = candidate.indexOf('{');
+    const lastBrace = candidate.lastIndexOf('}');
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      return JSON.parse(candidate.slice(firstBrace, lastBrace + 1)) as T;
+    }
+    throw new Error('AI returned an unexpected format. Please retry.');
+  }
+}
+
+function normalizeAttachmentMime(mimeType: string, fileName: string, base64Data: string): string {
+  const lowerMime = (mimeType || '').toLowerCase().trim();
+  const lowerName = (fileName || '').toLowerCase().trim();
+  if (
+    lowerMime === 'application/pdf' ||
+    lowerMime === 'application/x-pdf' ||
+    lowerName.endsWith('.pdf') ||
+    base64Data.startsWith('JVBERi0')
+  ) {
+    return 'application/pdf';
+  }
+  if (base64Data.startsWith('/9j/') || lowerMime === 'image/jpg' || lowerMime === 'image/jpeg') {
+    return 'image/jpeg';
+  }
+  if (base64Data.startsWith('iVBORw0') || lowerMime === 'image/png') {
+    return 'image/png';
+  }
+  if (base64Data.startsWith('UklGR') || lowerMime === 'image/webp') {
+    return 'image/webp';
+  }
+  return 'image/jpeg';
+}
+
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
@@ -1109,7 +1148,7 @@ AUTHENTIC HUMAN TEACHER & STRICT HONESTY RULES:
     throw new Error('AI teacher returned an empty teaching response.');
   }
 
-  const parsed = JSON.parse(rawText) as TeacherLessonResponse;
+  const parsed = safeParseJson<TeacherLessonResponse>(rawText);
   const normalizedActions = validateWhiteboardActionSequence(
     Array.isArray(parsed.actions) ? parsed.actions : []
   );
@@ -1366,11 +1405,11 @@ Inspect the student's uploaded homework photo, notebook snap, PDF, or typed/past
   > = [];
 
   if (input.attachment && input.attachment.base64Data) {
-    const cleanMime = /^(image\/(png|jpeg|jpg|webp)|application\/pdf)$/i.test(
-      input.attachment.mimeType
-    )
-      ? input.attachment.mimeType.toLowerCase()
-      : 'image/png';
+    const cleanMime = normalizeAttachmentMime(
+      input.attachment.mimeType,
+      input.attachment.fileName,
+      input.attachment.base64Data
+    );
     parts.push({
       inlineData: {
         mimeType: cleanMime,
@@ -1406,7 +1445,7 @@ Inspect the student's uploaded homework photo, notebook snap, PDF, or typed/past
     throw new Error('Gemini returned an empty homework solution.');
   }
 
-  const parsed = JSON.parse(rawText) as HomeworkSolveResponse;
+  const parsed = safeParseJson<HomeworkSolveResponse>(rawText);
   const normalizedActions = validateWhiteboardActionSequence(
     Array.isArray(parsed.actions) ? parsed.actions : []
   );
@@ -1587,11 +1626,11 @@ BOARD SYNCHRONIZATION RULES:
   > = [];
 
   if (input.attachment && input.attachment.base64Data) {
-    const cleanMime = /^(image\/(png|jpeg|jpg|webp)|application\/pdf)$/i.test(
-      input.attachment.mimeType
-    )
-      ? input.attachment.mimeType.toLowerCase()
-      : 'image/jpeg';
+    const cleanMime = normalizeAttachmentMime(
+      input.attachment.mimeType,
+      input.attachment.fileName,
+      input.attachment.base64Data
+    );
     parts.push({
       inlineData: {
         mimeType: cleanMime,
@@ -1630,7 +1669,7 @@ BOARD SYNCHRONIZATION RULES:
     throw new Error('Professor Nova could not read the uploaded file. Please try a clearer photo or PDF.');
   }
 
-  const parsed = JSON.parse(rawText) as {
+  const parsed = safeParseJson<{
     title?: string;
     subject?: string;
     gradeLevel?: GradeLevel;
@@ -1638,7 +1677,7 @@ BOARD SYNCHRONIZATION RULES:
     introSpeech?: string;
     teacherSummary?: string;
     items?: Array<Partial<SequentialHomeworkItem>>;
-  };
+  }>(rawText);
 
   const subject = (parsed.subject || 'General Studies').trim().slice(0, 80);
   const title = (
@@ -1831,33 +1870,37 @@ export async function synthesizeTeacherSpeech(
     try {
       const response = await withGeminiRetry(
         () =>
-          ttsAi.models.generateContent({
-            model: modelName,
-            contents: [
-              {
-                role: 'user',
-                parts: [
-                  {
-                    text: cleanText,
-                    speechMetadata: {
-                      style: styleGuide,
+          withTimeout(
+            ttsAi.models.generateContent({
+              model: modelName,
+              contents: [
+                {
+                  role: 'user',
+                  parts: [
+                    {
+                      text: cleanText,
+                      speechMetadata: {
+                        style: styleGuide,
+                      },
                     },
-                  },
-                ],
-              },
-            ],
-            config: {
-              responseModalities: ['AUDIO'],
-              speechConfig: {
-                voiceConfig: {
-                  prebuiltVoiceConfig: {
-                    voiceName: 'Kore',
+                  ],
+                },
+              ],
+              config: {
+                responseModalities: ['AUDIO'],
+                speechConfig: {
+                  voiceConfig: {
+                    prebuiltVoiceConfig: {
+                      voiceName: 'Kore',
+                    },
                   },
                 },
               },
-            },
-          }),
-        1
+            }),
+            9000,
+            modelName
+          ),
+        0
       );
 
       const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;

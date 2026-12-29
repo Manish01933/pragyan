@@ -765,6 +765,7 @@ export default function App() {
   const homeworkCameraInputRef = useRef<HTMLInputElement | null>(null);
   const [activeTtsProvider, setActiveTtsProvider] = useState<ActiveTtsProviderName>('gemini-tts');
   const [autoplayNeedsTap, setAutoplayNeedsTap] = useState(false);
+  const [introHasStartedSpeaking, setIntroHasStartedSpeaking] = useState(false);
   const [lastSpokenText, setLastSpokenText] = useState<string>(() => getOpeningGreeting('English'));
   const [lastRecognizedQuestion, setLastRecognizedQuestion] = useState<string | null>(null);
   const [subtitleText, setSubtitleText] = useState<string>(() => getOpeningGreeting('English'));
@@ -1150,6 +1151,7 @@ export default function App() {
         onStart: (provider) => {
           setActiveTtsProvider(provider);
           setAutoplayNeedsTap(false);
+          setIntroHasStartedSpeaking(true);
           setIsSpeaking(true);
         },
         onAmplitude: (amp) => {
@@ -1254,7 +1256,7 @@ export default function App() {
     [language, studentRegistration, user]
   );
 
-  // Trigger Professor Nova's opening intro once on startup without being cancelled by auth/profile state updates
+  // Trigger Professor Nova's opening intro immediately on startup without being cancelled by auth/profile state updates
   useEffect(() => {
     const timer = window.setTimeout(() => {
       if (welcomeTriggeredRef.current || hasStartedCustomTopicRef.current || introPlayedAudiblyRef.current) {
@@ -1262,22 +1264,32 @@ export default function App() {
       }
       welcomeTriggeredRef.current = true;
       void playOpeningWelcomeRef.current();
-    }, 550);
+    }, 350);
     return () => window.clearTimeout(timer);
   }, []);
 
-  // When a browser blocks autoplay before user interaction, unlock audio synchronously on the very first tap/key and play the intro immediately
+  // Unlock audio synchronously on the very first user gesture so intro starts immediately on strict autoplay browsers
   useEffect(() => {
-    if (!autoplayNeedsTap) return;
+    if (!autoplayNeedsTap && introPlayedAudiblyRef.current) return;
+    let firedIntro = false;
     const handleFirstGesture = (ev: Event) => {
       if (
+        firedIntro ||
         introPlayedAudiblyRef.current ||
         hasStartedCustomTopicRef.current ||
         voiceMutedRef.current
       ) {
-        setAutoplayNeedsTap(false);
+        if (introPlayedAudiblyRef.current || hasStartedCustomTopicRef.current) {
+          setAutoplayNeedsTap(false);
+        }
         return;
       }
+      // If welcome hasn't even fired yet, just unlock audio early so the startup timer plays immediately
+      if (!welcomeTriggeredRef.current) {
+        teacherVoiceEngine.unlockAudioSync();
+        return;
+      }
+      if (!autoplayNeedsTap) return;
       const target = ev.target as HTMLElement | null;
       if (
         target &&
@@ -1287,14 +1299,17 @@ export default function App() {
       ) {
         return;
       }
+      firedIntro = true;
       teacherVoiceEngine.unlockAudioSync();
       setAutoplayNeedsTap(false);
       void playOpeningWelcomeRef.current();
     };
     window.addEventListener('pointerdown', handleFirstGesture, { capture: true });
+    window.addEventListener('click', handleFirstGesture, { capture: true });
     window.addEventListener('keydown', handleFirstGesture, { capture: true });
     return () => {
       window.removeEventListener('pointerdown', handleFirstGesture, { capture: true });
+      window.removeEventListener('click', handleFirstGesture, { capture: true });
       window.removeEventListener('keydown', handleFirstGesture, { capture: true });
     };
   }, [autoplayNeedsTap]);
@@ -4514,28 +4529,58 @@ export default function App() {
             />
           )}
 
-          {/* Prominent Non-Overlapping Tap-to-Hear-Intro Banner when Browser Autoplay Blocks Initial Speech */}
-          {autoplayNeedsTap && !isSpeaking && !liveTeacher.isLive && !handsFreeFaceToFace && !activeHomeworkSeq && (
-            <button
-              type="button"
-              data-skip-intro-gesture="true"
-              onClick={() => {
-                teacherVoiceEngine.unlockAudioSync();
-                setAutoplayNeedsTap(false);
-                void playOpeningWelcome();
-              }}
-              className="flex w-full items-center justify-center gap-2 rounded-xl border border-amber-400/85 bg-gradient-to-r from-[#0a2f36]/95 via-[#0f3f44]/95 to-[#0a2f36]/95 px-3 py-2 text-xs font-semibold text-amber-200 shadow-xl transition-colors hover:border-amber-300 hover:text-white"
-            >
-              <Volume2 className="h-4 w-4 shrink-0 text-amber-300" />
-              <span>
-                {language === 'Punjabi'
-                  ? 'ਪ੍ਰੋਫੈਸਰ ਨੋਵਾ ਦੀ ਜਾਣ-ਪਛਾਣ ਸੁਣਨ ਲਈ ਇੱਥੇ ਟੈਪ ਕਰੋ · Tap to Hear Intro'
-                  : language === 'Hinglish'
-                  ? 'Professor Nova ka Intro sunne ke liye tap karein · Tap to Start'
-                  : 'प्रोफ़ेसर नोवा का परिचय सुनने के लिए टैप करें · Tap to Hear Intro'}
-              </span>
-            </button>
-          )}
+          {/* Friendly Waiting Banner until Professor Nova starts speaking her intro (includes instant Tap button when browser blocks autoplay) */}
+          {!introHasStartedSpeaking &&
+            !isSpeaking &&
+            !voiceMuted &&
+            !hasStartedCustomTopicRef.current &&
+            !liveTeacher.isLive &&
+            !handsFreeFaceToFace &&
+            !activeHomeworkSeq && (
+              <div className="flex w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/80 bg-gradient-to-r from-[#0a2f36]/96 via-[#0f3f44]/96 to-[#0a2f36]/96 px-3.5 py-2.5 text-xs shadow-2xl backdrop-blur-md">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span className="relative flex h-2.5 w-2.5 shrink-0">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-300 opacity-75" />
+                    <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-amber-400" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold text-amber-200">
+                      {language === 'Punjabi'
+                        ? 'Waiting students, your teacher is coming... · ਅਧਿਆਪਕਾ ਆ ਰਹੀਆਂ ਹਨ'
+                        : language === 'Hinglish'
+                        ? 'Waiting students, your teacher is coming... · Aapki teacher aa rahi hain'
+                        : 'Waiting students, your teacher is coming... · आपकी शिक्षिका आ रही हैं'}
+                    </p>
+                    <p className="truncate text-[11px] text-emerald-200/90">
+                      {autoplayNeedsTap
+                        ? language === 'Punjabi'
+                          ? 'ਜਾਣ-ਪਛਾਣ ਸੁਣਨ ਲਈ ਹੇਠਾਂ ਜਾਂ ਸਕ੍ਰੀਨ ਉੱਤੇ ਟੈਪ ਕਰੋ'
+                          : language === 'Hinglish'
+                          ? 'Intro shuru karne ke liye screen ya Start button par tap karein'
+                          : 'परिचय शुरू करने के लिए स्क्रीन या बटन पर टैप करें'
+                        : language === 'Punjabi'
+                        ? 'ਕਿਰਪਾ ਕਰਕੇ 2 ਸਕਿੰਟ ਉਡੀਕ ਕਰੋ — ਪ੍ਰੋਫੈਸਰ ਨੋਵਾ ਬੋਲਣ ਵਾਲੀਆਂ ਹਨ...'
+                        : 'बस कुछ सेकंड रुकें — प्रोफ़ेसर नोवा अपना परिचय शुरू करने वाली हैं...'}
+                    </p>
+                  </div>
+                </div>
+                {autoplayNeedsTap && (
+                  <button
+                    type="button"
+                    data-skip-intro-gesture="true"
+                    onClick={() => {
+                      teacherVoiceEngine.unlockAudioSync();
+                      setAutoplayNeedsTap(false);
+                      void playOpeningWelcome();
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-[11px] font-bold text-slate-950 shadow hover:bg-amber-300 whitespace-nowrap"
+                  >
+                    <Volume2 className="h-3.5 w-3.5" />
+                    <span>{language === 'Punjabi' ? 'ਹੁਣੇ ਸ਼ੁਰੂ ਕਰੋ' : 'Tap to Start'}</span>
+                  </button>
+                )}
+              </div>
+            )}
 
           {/* Non-overlapping Bilingual Pointer right above the bottom bar after welcome plays */}
           {showCameraGuideCue && !autoplayNeedsTap && !liveTeacher.isLive && !handsFreeFaceToFace && !activeHomeworkSeq && (

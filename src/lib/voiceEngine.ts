@@ -107,6 +107,22 @@ class TeacherVoiceEngine {
     }
   }
 
+  private async resumeWithTimeout(ctx: AudioContextWithSink, timeoutMs = 300): Promise<boolean> {
+    if ((ctx.state as string) === 'running') return true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        ctx.resume().catch(() => {}),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    return (ctx.state as string) === 'running';
+  }
+
   public async unlockAudio(): Promise<boolean> {
     try {
       setBrowserAudioSessionType('playback');
@@ -114,14 +130,14 @@ class TeacherVoiceEngine {
       if (typeof ctx.setSinkId === 'function') {
         void ctx.setSinkId('').catch(() => {});
       }
-      if ((ctx.state as string) === 'suspended' || (ctx.state as string) === 'interrupted') {
-        await ctx.resume();
-      }
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         if (window.speechSynthesis.paused) {
           window.speechSynthesis.resume();
         }
         void window.speechSynthesis.getVoices();
+      }
+      if ((ctx.state as string) === 'suspended' || (ctx.state as string) === 'interrupted') {
+        return await this.resumeWithTimeout(ctx, 300);
       }
       return ctx.state === 'running';
     } catch {
@@ -209,11 +225,19 @@ class TeacherVoiceEngine {
       let audioBase64 = this.audioCache.get(cacheKey) || '';
 
       if (!audioBase64) {
-        const response = await fetch('/api/teacher/speak', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: trimmed, language }),
-        });
+        const controller = new AbortController();
+        const fetchTimer = window.setTimeout(() => controller.abort(), 8000);
+        let response: Response;
+        try {
+          response = await fetch('/api/teacher/speak', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({ text: trimmed, language }),
+          });
+        } finally {
+          window.clearTimeout(fetchTimer);
+        }
 
         if (myToken !== this.runToken) return { provider: 'gemini-tts' };
         if (!response.ok) {
@@ -269,11 +293,7 @@ class TeacherVoiceEngine {
         void ctx.setSinkId('').catch(() => {});
       }
       if ((ctx.state as string) === 'suspended' || (ctx.state as string) === 'interrupted') {
-        try {
-          await ctx.resume();
-        } catch {
-          // autoplay policy requires user gesture
-        }
+        await this.resumeWithTimeout(ctx, 300);
       }
 
       if (ctx.state !== 'running') {

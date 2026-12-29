@@ -123,12 +123,27 @@ export function SyllabusHubPanel({
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setParseError(null);
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    if (file.size > 8 * 1024 * 1024) {
+    if (file.size > 10 * 1024 * 1024) {
       setParseError(
         isHi
-          ? 'फ़ाइल 8 MB से बड़ी है। कृपया छोटी फ़ोटो या PDF अपलोड करें।'
-          : 'File exceeds 8 MB. Please upload a smaller syllabus photo or PDF.'
+          ? 'फ़ाइल 10 MB से बड़ी है। कृपया छोटी फ़ोटो या PDF अपलोड करें।'
+          : 'File exceeds 10 MB. Please upload a smaller syllabus photo or PDF.'
+      );
+      return;
+    }
+    const lowerName = (file.name || '').toLowerCase();
+    const isValid =
+      file.type.startsWith('image/') ||
+      file.type === 'application/pdf' ||
+      file.type === 'application/x-pdf' ||
+      /\.(pdf|png|jpe?g|webp|heic|heif)$/i.test(lowerName);
+    if (!isValid) {
+      setParseError(
+        isHi
+          ? 'कृपया केवल सिलेबस फ़ोटो (JPG/PNG) या PDF फ़ाइल अपलोड करें।'
+          : 'Please upload a syllabus image (JPG/PNG/WebP) or PDF file.'
       );
       return;
     }
@@ -581,7 +596,7 @@ export function SyllabusHubPanel({
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/png,image/jpeg,image/webp,application/pdf"
+              accept="image/*,application/pdf,.pdf"
               onChange={handleFileChange}
               className="hidden"
             />

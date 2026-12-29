@@ -60,6 +60,45 @@ async function retryTransient<T>(fn: () => Promise<T>, maxRetries = 2): Promise<
   throw lastError;
 }
 
+function safeParseJson<T>(raw: string): T {
+  const trimmed = (raw || '').trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : trimmed;
+  try {
+    return JSON.parse(candidate) as T;
+  } catch {
+    const firstBrace = candidate.indexOf('{');
+    const lastBrace = candidate.lastIndexOf('}');
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      return JSON.parse(candidate.slice(firstBrace, lastBrace + 1)) as T;
+    }
+    throw new Error('AI returned an unexpected format. Please retry.');
+  }
+}
+
+function normalizeAttachmentMime(mimeType: string, fileName: string, base64Data: string): string {
+  const lowerMime = (mimeType || '').toLowerCase().trim();
+  const lowerName = (fileName || '').toLowerCase().trim();
+  if (
+    lowerMime === 'application/pdf' ||
+    lowerMime === 'application/x-pdf' ||
+    lowerName.endsWith('.pdf') ||
+    base64Data.startsWith('JVBERi0')
+  ) {
+    return 'application/pdf';
+  }
+  if (base64Data.startsWith('/9j/') || lowerMime === 'image/jpg' || lowerMime === 'image/jpeg') {
+    return 'image/jpeg';
+  }
+  if (base64Data.startsWith('iVBORw0') || lowerMime === 'image/png') {
+    return 'image/png';
+  }
+  if (base64Data.startsWith('UklGR') || lowerMime === 'image/webp') {
+    return 'image/webp';
+  }
+  return 'image/jpeg';
+}
+
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
@@ -230,11 +269,11 @@ Extract a clean, well-structured chapter-by-chapter study roadmap from the stude
 
   const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
   if (input.attachment?.base64Data) {
-    const cleanMime = /^(image\/(png|jpeg|jpg|webp)|application\/pdf)$/i.test(
-      input.attachment.mimeType
-    )
-      ? input.attachment.mimeType.toLowerCase()
-      : 'image/png';
+    const cleanMime = normalizeAttachmentMime(
+      input.attachment.mimeType,
+      input.attachment.fileName,
+      input.attachment.base64Data
+    );
     parts.push({
       inlineData: {
         mimeType: cleanMime,
@@ -259,7 +298,7 @@ Extract a clean, well-structured chapter-by-chapter study roadmap from the stude
     preferFast: true,
     timeoutMs: 28000,
   });
-  const parsed = JSON.parse(rawJson) as {
+  const parsed = safeParseJson<{
     title?: string;
     boardOrExam?: string;
     subject?: string;
@@ -269,7 +308,7 @@ Extract a clean, well-structured chapter-by-chapter study roadmap from the stude
       unit?: string;
       subtopics?: string[];
     }>;
-  };
+  }>(rawJson);
 
   const chapters: SyllabusChapter[] = (parsed.chapters || []).slice(0, 18).map((ch, idx) => ({
     id: `ch_${idx + 1}_${Math.random().toString(36).slice(2, 6)}`,
@@ -365,10 +404,10 @@ export async function generateTutorQuiz(input: {
     .join('\n');
 
   const rawJson = await callGeminiJson(prompt, systemInstruction, QUIZ_SCHEMA);
-  const parsed = JSON.parse(rawJson) as {
+  const parsed = safeParseJson<{
     quizTitle?: string;
     questions?: Array<Partial<TutorQuizQuestion>>;
-  };
+  }>(rawJson);
 
   const questions: TutorQuizQuestion[] = (parsed.questions || [])
     .filter((q) => q.question && Array.isArray(q.choices) && q.choices.length >= 2)
@@ -462,11 +501,11 @@ export async function generateVivaQuestion(input: {
     .join('\n');
 
   const rawJson = await callGeminiJson(prompt, systemInstruction, VIVA_QUESTION_SCHEMA);
-  const parsed = JSON.parse(rawJson) as {
+  const parsed = safeParseJson<{
     question?: string;
     boardPrompt?: string;
     hint?: string;
-  };
+  }>(rawJson);
 
   return {
     question: (parsed.question || `Explain the core concept of ${input.topic} in your own words.`).trim(),
@@ -535,7 +574,7 @@ export async function evaluateVivaAnswer(input: {
   ].join('\n');
 
   const rawJson = await callGeminiJson(prompt, systemInstruction, VIVA_EVAL_SCHEMA);
-  const parsed = JSON.parse(rawJson) as {
+  const parsed = safeParseJson<{
     score?: number;
     grade?: 'Outstanding' | 'Good' | 'Needs Practice';
     spokenFeedback?: string;
@@ -543,7 +582,7 @@ export async function evaluateVivaAnswer(input: {
     missingKeywords?: string[];
     boardKeyPoint?: string;
     diagramType?: string;
-  };
+  }>(rawJson);
 
   const score = Math.max(0, Math.min(100, Math.round(Number(parsed.score ?? 70))));
   const grade: VivaQuestionEvaluation['grade'] =
@@ -679,7 +718,7 @@ export async function generateStudySheet(input: {
     .join('\n');
 
   const rawJson = await callGeminiJson(prompt, systemInstruction, STUDY_SHEET_SCHEMA);
-  const parsed = JSON.parse(rawJson) as Partial<StudySheetDocument>;
+  const parsed = safeParseJson<Partial<StudySheetDocument>>(rawJson);
 
   return {
     title: (parsed.title || input.topic).trim(),

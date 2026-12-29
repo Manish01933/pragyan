@@ -32,20 +32,38 @@ export async function readFileAsOptimizedAttachment(
   file: File,
   options: { maxDim?: number; quality?: number } = {}
 ): Promise<ReadAttachmentResult> {
-  const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
-  const isImage = file.type.startsWith('image/');
-
+  const lowerName = (file.name || '').toLowerCase();
+  const lowerType = (file.type || '').toLowerCase();
   const rawDataUrl = await readFileAsDataUrl(file);
   const rawBase64 = rawDataUrl.includes(',') ? rawDataUrl.split(',')[1] : '';
   if (!rawBase64) {
     throw new Error('Could not read the selected file.');
   }
 
+  const isPdf =
+    lowerType === 'application/pdf' ||
+    lowerType === 'application/x-pdf' ||
+    lowerName.endsWith('.pdf') ||
+    rawBase64.startsWith('JVBERi0');
+  const isImage =
+    !isPdf &&
+    (lowerType.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(lowerName));
+  const normalizedImgMime =
+    lowerType === 'image/jpg'
+      ? 'image/jpeg'
+      : lowerType.startsWith('image/')
+      ? lowerType
+      : lowerName.endsWith('.png')
+      ? 'image/png'
+      : lowerName.endsWith('.webp')
+      ? 'image/webp'
+      : 'image/jpeg';
+
   if (isPdf || !isImage) {
     return {
       attachment: {
         fileName: file.name,
-        mimeType: isPdf ? 'application/pdf' : file.type || 'application/octet-stream',
+        mimeType: isPdf ? 'application/pdf' : normalizedImgMime,
         base64Data: rawBase64,
       },
       previewUrl: null,
@@ -53,11 +71,11 @@ export async function readFileAsOptimizedAttachment(
   }
 
   // Skip canvas re-encode if the image is already small (< 320 KB)
-  if (file.size < 320 * 1024) {
+  if (file.size < 320 * 1024 && /^(image\/(jpeg|png|webp))$/i.test(normalizedImgMime)) {
     return {
       attachment: {
         fileName: file.name,
-        mimeType: file.type || 'image/jpeg',
+        mimeType: normalizedImgMime,
         base64Data: rawBase64,
       },
       previewUrl: rawDataUrl,
