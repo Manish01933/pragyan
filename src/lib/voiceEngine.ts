@@ -5,6 +5,13 @@ import {
   type TtsSynthesisResult,
 } from './voiceProviders';
 
+export type VoicePriority = 'welcome' | 'normal' | 'urgent';
+
+export interface SpeakOptions {
+  priority?: VoicePriority;
+  force?: boolean;
+}
+
 export interface SpeakCallbacks {
   onStart?: (provider: ActiveTtsProviderName) => void;
   onAmplitude?: (amp: number) => void;
@@ -12,6 +19,12 @@ export interface SpeakCallbacks {
   onFallbackNotice?: (reason: string) => void;
   onAutoplayBlocked?: () => void;
 }
+
+const PRIORITY_RANK: Record<VoicePriority, number> = {
+  welcome: 1,
+  normal: 2,
+  urgent: 3,
+};
 
 type AudioContextWithSink = AudioContext & {
   setSinkId?: (sinkId: string) => Promise<void>;
@@ -36,9 +49,26 @@ class TeacherVoiceEngine {
   private analyser: AnalyserNode | null = null;
   private rafId = 0;
   private fallbackTimer = 0;
+  private endDelayTimer = 0;
   private runToken = 0;
+  private activePriority = 0;
+  private isCurrentlyActive = false;
+  private activeFetchController: AbortController | null = null;
   private deviceListenerBound = false;
   private audioCache = new Map<string, string>();
+
+  public isSpeaking(): boolean {
+    if (this.isCurrentlyActive) return true;
+    if (this.activeSource) return true;
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      return window.speechSynthesis.speaking || window.speechSynthesis.pending;
+    }
+    return false;
+  }
+
+  public getActivePriority(): number {
+    return this.isCurrentlyActive ? this.activePriority : 0;
+  }
 
   private bindDeviceChangeListener() {
     if (this.deviceListenerBound || typeof navigator === 'undefined' || !navigator.mediaDevices) {
@@ -147,10 +177,22 @@ class TeacherVoiceEngine {
 
   public stop() {
     this.runToken++;
+    this.isCurrentlyActive = false;
+    this.activePriority = 0;
+    if (this.activeFetchController) {
+      try {
+        this.activeFetchController.abort();
+      } catch {
+        // ignore abort errors
+      }
+      this.activeFetchController = null;
+    }
     cancelAnimationFrame(this.rafId);
     window.clearInterval(this.fallbackTimer);
+    window.clearTimeout(this.endDelayTimer);
     if (this.activeSource) {
       try {
+        this.activeSource.onended = null;
         this.activeSource.stop();
         this.activeSource.disconnect();
       } catch {
@@ -159,7 +201,11 @@ class TeacherVoiceEngine {
       this.activeSource = null;
     }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
     }
   }
 
@@ -169,12 +215,22 @@ class TeacherVoiceEngine {
     text: string,
     language: TeachingLanguage,
     muted: boolean,
-    callbacks: SpeakCallbacks = {}
+    callbacks: SpeakCallbacks = {},
+    options: SpeakOptions = {}
   ): Promise<TtsSynthesisResult> {
-    this.stop();
-    const myToken = this.runToken;
     const trimmed = text.trim();
     if (!trimmed) return { provider: 'muted' };
+
+    const requestedRank = PRIORITY_RANK[options.priority ?? 'normal'];
+    // Priority gate: never allow a lower-priority voice (e.g. welcome) to interrupt active teaching/answers
+    if (this.isCurrentlyActive && requestedRank < this.activePriority && !options.force) {
+      return { provider: 'muted', fallbackReason: 'preempted-by-higher-priority' };
+    }
+
+    this.stop();
+    const myToken = this.runToken;
+    this.activePriority = requestedRank;
+    this.isCurrentlyActive = true;
 
     // Muted visual reading pace (preserves synchronized animation flow)
     if (muted) {
@@ -193,6 +249,8 @@ class TeacherVoiceEngine {
           const elapsed = performance.now() - startedAt;
           if (elapsed >= durationMs) {
             window.clearInterval(this.fallbackTimer);
+            this.isCurrentlyActive = false;
+            this.activePriority = 0;
             callbacks.onAmplitude?.(0);
             callbacks.onEnd?.();
             resolve();
@@ -226,6 +284,7 @@ class TeacherVoiceEngine {
 
       if (!audioBase64) {
         const controller = new AbortController();
+        this.activeFetchController = controller;
         const fetchTimer = window.setTimeout(() => controller.abort(), 8000);
         let response: Response;
         try {
@@ -237,6 +296,9 @@ class TeacherVoiceEngine {
           });
         } finally {
           window.clearTimeout(fetchTimer);
+          if (this.activeFetchController === controller) {
+            this.activeFetchController = null;
+          }
         }
 
         if (myToken !== this.runToken) return { provider: 'gemini-tts' };
@@ -297,12 +359,31 @@ class TeacherVoiceEngine {
       }
 
       if (ctx.state !== 'running') {
+        if (myToken === this.runToken) {
+          this.isCurrentlyActive = false;
+          this.activePriority = 0;
+        }
         callbacks.onAutoplayBlocked?.();
         return { provider: 'gemini-tts', autoplayBlocked: true };
       }
 
-      const audioBuffer = await ctx.decodeAudioData(bytes.buffer.slice(0));
+      let decodeTimer = 0;
+      const audioBuffer = await Promise.race([
+        ctx.decodeAudioData(bytes.buffer.slice(0)),
+        new Promise<AudioBuffer>((_, reject) => {
+          decodeTimer = window.setTimeout(() => reject(new Error('Audio decode timed out')), 4000);
+        }),
+      ]).finally(() => window.clearTimeout(decodeTimer));
       if (myToken !== this.runToken) return { provider: 'gemini-tts' };
+
+      // Hard-clear browser speech synthesis right before starting Web Audio buffer so both can never overlap
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.cancel();
+        } catch {
+          // ignore
+        }
+      }
 
       const source = ctx.createBufferSource();
       source.buffer = audioBuffer;
@@ -318,8 +399,11 @@ class TeacherVoiceEngine {
       callbacks.onStart?.('gemini-tts');
 
       await new Promise<void>((resolve) => {
+        let finished = false;
+        let safetyEndTimer = 0;
+
         const pollAmp = () => {
-          if (myToken !== this.runToken || !this.analyser) return;
+          if (myToken !== this.runToken || !this.analyser || finished) return;
           this.analyser.getByteTimeDomainData(timeData);
           let sumSq = 0;
           for (let i = 0; i < timeData.length; i++) {
@@ -331,16 +415,36 @@ class TeacherVoiceEngine {
           this.rafId = requestAnimationFrame(pollAmp);
         };
 
-        source.onended = () => {
+        const finalizePlayback = () => {
+          if (finished) return;
+          finished = true;
+          window.clearTimeout(safetyEndTimer);
+          if (myToken !== this.runToken) {
+            resolve();
+            return;
+          }
           cancelAnimationFrame(this.rafId);
           this.activeSource = null;
           callbacks.onAmplitude?.(0);
           // Natural brief conversational pause after completing an utterance
-          window.setTimeout(() => {
+          this.endDelayTimer = window.setTimeout(() => {
+            if (myToken !== this.runToken) {
+              resolve();
+              return;
+            }
+            this.isCurrentlyActive = false;
+            this.activePriority = 0;
             callbacks.onEnd?.();
             resolve();
           }, 260);
         };
+
+        source.onended = finalizePlayback;
+        // Mobile Chrome/Safari safety guard: never lock speaking state if OS drops onended
+        safetyEndTimer = window.setTimeout(
+          finalizePlayback,
+          Math.max(2000, Math.ceil((audioBuffer.duration + 1.8) * 1000))
+        );
 
         source.start(0);
         pollAmp();
@@ -550,9 +654,27 @@ class TeacherVoiceEngine {
         };
 
         try {
+          if (myToken !== this.runToken) {
+            done(false);
+            return;
+          }
+          // Guarantee Web Audio buffer is stopped before browser speech starts
+          if (this.activeSource) {
+            try {
+              this.activeSource.onended = null;
+              this.activeSource.stop();
+              this.activeSource.disconnect();
+            } catch {
+              // already stopped
+            }
+            this.activeSource = null;
+          }
+          if (!startedAny) {
+            window.speechSynthesis.cancel();
+          }
           window.speechSynthesis.speak(utterance);
         } catch {
-          if (!segStarted && !startedAny) {
+          if (!segStarted && !startedAny && myToken === this.runToken) {
             callbacks.onAutoplayBlocked?.();
             done(true);
             return;
@@ -563,6 +685,12 @@ class TeacherVoiceEngine {
         // Guard if browser blocks speechSynthesis silently before user gesture
         guardTimer = window.setTimeout(() => {
           if (!segStarted && !startedAny && myToken === this.runToken) {
+            // CRITICAL: cancel queued utterance so it cannot wake up later and speak over a newer voice!
+            try {
+              window.speechSynthesis.cancel();
+            } catch {
+              // ignore
+            }
             callbacks.onAutoplayBlocked?.();
             done(true);
           }
@@ -575,9 +703,13 @@ class TeacherVoiceEngine {
       }
     }
 
-    window.clearInterval(this.fallbackTimer);
-    callbacks.onAmplitude?.(0);
-    callbacks.onEnd?.();
+    if (myToken === this.runToken) {
+      window.clearInterval(this.fallbackTimer);
+      this.isCurrentlyActive = false;
+      this.activePriority = 0;
+      callbacks.onAmplitude?.(0);
+      callbacks.onEnd?.();
+    }
     return { autoplayBlocked: wasAutoplayBlocked };
   }
 }

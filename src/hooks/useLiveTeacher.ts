@@ -6,6 +6,7 @@ import type {
   TeachingAction,
   TeachingLanguage,
 } from '../types/classroom';
+import { teacherVoiceEngine } from '../lib/voiceEngine';
 
 export type LiveConnectionStatus = 'idle' | 'connecting' | 'connected' | 'error';
 
@@ -73,7 +74,9 @@ const LIVE_READY_TIMEOUT_MS = 10000;
 const BARGE_IN_RMS_THRESHOLD = 0.044;
 const BARGE_IN_HOLD_MS = 1800;
 const STUDENT_SPEECH_RMS_THRESHOLD = 0.022;
-const WS_HEARTBEAT_INTERVAL_MS = 12000;
+const WS_HEARTBEAT_INTERVAL_MS = 8000;
+const WS_STALL_TIMEOUT_MS = 22000;
+const WS_RECONNECTING_TIMEOUT_MS = 16000;
 const WS_MAX_BUFFERED_BYTES = 96 * 1024;
 const WS_VIDEO_MAX_BUFFERED_BYTES = 48 * 1024;
 const MAX_WS_RECONNECTS = 3;
@@ -182,9 +185,17 @@ export function useLiveTeacher(options: UseLiveTeacherOptions): UseLiveTeacherRe
   const camVideoElRef = useRef<HTMLVideoElement | null>(null);
   const camCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const camIntervalRef = useRef<number>(0);
+  const camInitTimerRef = useRef<number>(0);
   const camFacingRef = useRef<'user' | 'environment'>('user');
   const cameraStartedForCallRef = useRef<boolean>(false);
   const activeStartOptsRef = useRef<StartLiveOptions | undefined>(undefined);
+  const lastPongAtRef = useRef<number>(0);
+  const reconnectingSinceRef = useRef<number>(0);
+  const lastSourceEndAtRef = useRef<number>(0);
+  const sourceWatchTimersRef = useRef<Set<number>>(new Set());
+  const liveInputBufRef = useRef<string>('');
+  const liveOutputBufRef = useRef<string>('');
+  const visibilityHandlerRef = useRef<(() => void) | null>(null);
 
   const micMutedRef = useRef(micMuted);
   const isLiveRef = useRef(false);
@@ -239,8 +250,13 @@ export function useLiveTeacher(options: UseLiveTeacherOptions): UseLiveTeacherRe
   }, []);
 
   const stopPlaybackQueue = useCallback(() => {
+    for (const timerId of sourceWatchTimersRef.current) {
+      window.clearTimeout(timerId);
+    }
+    sourceWatchTimersRef.current.clear();
     for (const src of activeSourcesRef.current) {
       try {
+        src.onended = null;
         src.stop();
         src.disconnect();
       } catch {
@@ -248,6 +264,7 @@ export function useLiveTeacher(options: UseLiveTeacherOptions): UseLiveTeacherRe
       }
     }
     activeSourcesRef.current.clear();
+    lastSourceEndAtRef.current = 0;
     if (outputCtxRef.current) {
       nextStartTimeRef.current = outputCtxRef.current.currentTime;
     } else {
@@ -259,10 +276,15 @@ export function useLiveTeacher(options: UseLiveTeacherOptions): UseLiveTeacherRe
   }, []);
 
   const stopCameraInternal = useCallback(() => {
+    window.clearTimeout(camInitTimerRef.current);
+    camInitTimerRef.current = 0;
     window.clearInterval(camIntervalRef.current);
     camIntervalRef.current = 0;
     if (camStreamRef.current) {
-      camStreamRef.current.getTracks().forEach((t) => t.stop());
+      camStreamRef.current.getTracks().forEach((t) => {
+        t.onended = null;
+        t.stop();
+      });
       camStreamRef.current = null;
     }
     if (camVideoElRef.current) {
@@ -278,6 +300,8 @@ export function useLiveTeacher(options: UseLiveTeacherOptions): UseLiveTeacherRe
     isReadyRef.current = false;
     cameraStartedForCallRef.current = false;
     wsReconnectAttemptsRef.current = 0;
+    reconnectingSinceRef.current = 0;
+    lastPongAtRef.current = 0;
     lastContextSigRef.current = '';
     window.clearTimeout(readyTimeoutRef.current);
     readyTimeoutRef.current = 0;
@@ -285,6 +309,10 @@ export function useLiveTeacher(options: UseLiveTeacherOptions): UseLiveTeacherRe
     wsReconnectTimerRef.current = 0;
     window.clearInterval(heartbeatIntervalRef.current);
     heartbeatIntervalRef.current = 0;
+    if (visibilityHandlerRef.current && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', visibilityHandlerRef.current);
+      visibilityHandlerRef.current = null;
+    }
     cancelAnimationFrame(ampRafRef.current);
     stopPlaybackQueue();
     stopCameraInternal();
@@ -424,7 +452,7 @@ export function useLiveTeacher(options: UseLiveTeacherOptions): UseLiveTeacherRe
   const schedulePcm24kChunk = useCallback((base64Audio: string) => {
     const outCtx = outputCtxRef.current;
     const analyser = outputAnalyserRef.current;
-    if (!outCtx || !analyser) return;
+    if (!outCtx || !analyser || outCtx.state === 'closed') return;
 
     if ((outCtx.state as string) === 'suspended' || (outCtx.state as string) === 'interrupted') {
       void outCtx.resume().catch(() => {});
@@ -432,6 +460,9 @@ export function useLiveTeacher(options: UseLiveTeacherOptions): UseLiveTeacherRe
 
     const floatSamples = base64Pcm24kToFloat32(base64Audio);
     if (floatSamples.length === 0) return;
+
+    // Priority #1: Live Teacher voice owns the speakers — silence any background TTS or browser speech immediately
+    teacherVoiceEngine.stop();
 
     const buffer = outCtx.createBuffer(1, floatSamples.length, 24000);
     buffer.getChannelData(0).set(floatSamples);
@@ -441,23 +472,46 @@ export function useLiveTeacher(options: UseLiveTeacherOptions): UseLiveTeacherRe
     source.connect(analyser);
 
     const now = outCtx.currentTime;
+    // Prevent audio scheduling drift if the browser briefly suspended AudioContext while chunks arrived
+    if (nextStartTimeRef.current < now || nextStartTimeRef.current > now + 4.0) {
+      nextStartTimeRef.current = now + 0.015;
+    }
     const startAt = Math.max(now + 0.012, nextStartTimeRef.current);
     nextStartTimeRef.current = startAt + buffer.duration;
+    const expectedEndWallMs = Date.now() + Math.max(0, (nextStartTimeRef.current - now) * 1000);
+    lastSourceEndAtRef.current = Math.max(lastSourceEndAtRef.current, expectedEndWallMs);
 
     activeSourcesRef.current.add(source);
     setIsTeacherSpeaking(true);
     optionsRef.current.onTeacherSpeakingChange?.(true);
 
-    source.onended = () => {
+    let cleanedUp = false;
+    let safetyTimer = 0;
+    const finishSource = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      window.clearTimeout(safetyTimer);
+      sourceWatchTimersRef.current.delete(safetyTimer);
       activeSourcesRef.current.delete(source);
       if (activeSourcesRef.current.size === 0) {
+        lastSourceEndAtRef.current = 0;
         setIsTeacherSpeaking(false);
         optionsRef.current.onTeacherSpeakingChange?.(false);
         optionsRef.current.onAudioAmplitude(0);
       }
     };
 
-    source.start(startAt);
+    // Mobile Chrome/Safari safety guard: if source.onended never fires after an OS interruption, never lock the mic!
+    const waitMs = Math.max(400, Math.ceil(((startAt - now) + buffer.duration + 1.1) * 1000));
+    safetyTimer = window.setTimeout(finishSource, waitMs);
+    sourceWatchTimersRef.current.add(safetyTimer);
+
+    source.onended = finishSource;
+    try {
+      source.start(startAt);
+    } catch {
+      finishSource();
+    }
   }, []);
 
   const startCameraWithFacing = useCallback(
@@ -549,11 +603,24 @@ export function useLiveTeacher(options: UseLiveTeacherOptions): UseLiveTeacherRe
         canvas.height = 384;
         camCanvasRef.current = canvas;
 
+        // Release camera cleanly instead of leaving a frozen frame if hardware/OS disconnects the track
+        const videoTrack = stream.getVideoTracks()[0];
+        if (videoTrack) {
+          videoTrack.onended = () => {
+            if (camStreamRef.current === stream) {
+              stopCameraInternal();
+            }
+          };
+        }
+
         // Send an initial frame once decoded, then stream cleanly every 1.8s with backpressure protection
         const sendFrame = () => {
           const ws = wsRef.current;
           const v = camVideoElRef.current;
           if (!ws || ws.readyState !== WebSocket.OPEN || !isReadyRef.current || !v) return;
+          if (v.paused) {
+            void v.play().catch(() => {});
+          }
           if (ws.bufferedAmount > WS_VIDEO_MAX_BUFFERED_BYTES) return;
           if (v.readyState < 2 || v.videoWidth === 0 || v.videoHeight === 0) return;
           const ctx = canvas.getContext('2d');
@@ -570,7 +637,7 @@ export function useLiveTeacher(options: UseLiveTeacherOptions): UseLiveTeacherRe
           }
         };
 
-        window.setTimeout(sendFrame, 500);
+        camInitTimerRef.current = window.setTimeout(sendFrame, 500);
         camIntervalRef.current = window.setInterval(sendFrame, 1800);
       } catch (err) {
         setCameraLoading(false);
@@ -711,12 +778,18 @@ export function useLiveTeacher(options: UseLiveTeacherOptions): UseLiveTeacherRe
 
       ws.onmessage = (event) => {
         if (wsRef.current !== ws) return;
+        lastPongAtRef.current = Date.now();
         try {
           const msg = JSON.parse(String(event.data)) as Record<string, unknown>;
           const type = typeof msg.type === 'string' ? msg.type : '';
 
+          if (type === 'live:pong') {
+            return;
+          }
+
           if (type === 'live:ready' || type === 'live:reconnected') {
             isReadyRef.current = true;
+            reconnectingSinceRef.current = 0;
             wsReconnectAttemptsRef.current = 0;
             window.clearTimeout(readyTimeoutRef.current);
             readyTimeoutRef.current = 0;
@@ -733,9 +806,13 @@ export function useLiveTeacher(options: UseLiveTeacherOptions): UseLiveTeacherRe
               );
             }
           } else if (type === 'live:reconnecting') {
-            // Server is silently refreshing upstream Gemini Live session — keep call, mic, camera & Kore voice intact!
+            // Track when server started upstream refresh so the watchdog can fall back if it stalls
+            if (!reconnectingSinceRef.current) {
+              reconnectingSinceRef.current = Date.now();
+            }
             return;
           } else if (type === 'live:audio' && typeof msg.data === 'string') {
+            reconnectingSinceRef.current = 0;
             hadConversationRef.current = true;
             schedulePcm24kChunk(msg.data);
           } else if (type === 'live:emotion' && typeof msg.emotion === 'string') {
@@ -747,25 +824,23 @@ export function useLiveTeacher(options: UseLiveTeacherOptions): UseLiveTeacherRe
             hadConversationRef.current = true;
             const startNew = inputTurnResetRef.current;
             inputTurnResetRef.current = false;
-            setLiveInputText((prev) => {
-              const base = startNew ? '' : prev;
-              const next = `${base}${msg.text}`.trim().slice(-240);
-              optionsRef.current.onUserTranscript?.(next);
-              upsertLiveDialogue('student', next, startNew);
-              return next;
-            });
+            const base = startNew ? '' : liveInputBufRef.current;
+            const next = `${base}${msg.text}`.trim().slice(-240);
+            liveInputBufRef.current = next;
+            setLiveInputText(next);
+            optionsRef.current.onUserTranscript?.(next);
+            upsertLiveDialogue('student', next, startNew);
           } else if (type === 'live:output_transcript' && typeof msg.text === 'string') {
             hadConversationRef.current = true;
             const startNew = outputTurnResetRef.current;
             outputTurnResetRef.current = false;
             inputTurnResetRef.current = true;
-            setLiveOutputText((prev) => {
-              const base = startNew ? '' : prev;
-              const next = `${base}${msg.text}`.trim().slice(-420);
-              optionsRef.current.onTeacherTranscript?.(next);
-              upsertLiveDialogue('teacher', next, startNew);
-              return next;
-            });
+            const base = startNew ? '' : liveOutputBufRef.current;
+            const next = `${base}${msg.text}`.trim().slice(-420);
+            liveOutputBufRef.current = next;
+            setLiveOutputText(next);
+            optionsRef.current.onTeacherTranscript?.(next);
+            upsertLiveDialogue('teacher', next, startNew);
           } else if (type === 'live:turn_complete') {
             hadConversationRef.current = true;
             outputTurnResetRef.current = true;
@@ -840,6 +915,10 @@ export function useLiveTeacher(options: UseLiveTeacherOptions): UseLiveTeacherRe
       activeStartOptsRef.current = startOpts;
       outputTurnResetRef.current = false;
       inputTurnResetRef.current = true;
+      reconnectingSinceRef.current = 0;
+      lastPongAtRef.current = Date.now();
+      liveInputBufRef.current = '';
+      liveOutputBufRef.current = '';
       liveDialogueRef.current = [];
       setLiveError(null);
       setLiveInputText('');
@@ -963,15 +1042,67 @@ export function useLiveTeacher(options: UseLiveTeacherOptions): UseLiveTeacherRe
         isLiveRef.current = true;
         pollOutputAmp();
 
-        // Keep WebSocket alive across Cloud Run / mobile proxies with lightweight heartbeat pings
+        // Auto-resume AudioContext & camera preview whenever user returns to the tab/app on mobile
+        const handleVisibility = () => {
+          if (document.hidden || !isLiveRef.current) return;
+          const activeCtx = outputCtxRef.current;
+          if (activeCtx && ((activeCtx.state as string) === 'suspended' || (activeCtx.state as string) === 'interrupted')) {
+            void activeCtx.resume().catch(() => {});
+          }
+          const camVid = camVideoElRef.current;
+          if (camVid && camVid.paused) {
+            void camVid.play().catch(() => {});
+          }
+        };
+        visibilityHandlerRef.current = handleVisibility;
+        document.addEventListener('visibilitychange', handleVisibility);
+
+        // Keep WebSocket alive, detect silent dead/half-open sockets, and unstick suspended audio or stale playback sources
         heartbeatIntervalRef.current = window.setInterval(() => {
+          if (!isLiveRef.current || userStoppedRef.current) return;
+
+          const nowMs = Date.now();
+          const activeCtx = outputCtxRef.current;
+          if (activeCtx && activeCtx.state !== 'closed' && ((activeCtx.state as string) === 'suspended' || (activeCtx.state as string) === 'interrupted')) {
+            void activeCtx.resume().catch(() => {});
+          }
+
+          // Release stuck activeSources so barge-in gate can never permanently deafen the student's mic
+          if (
+            activeSourcesRef.current.size > 0 &&
+            lastSourceEndAtRef.current > 0 &&
+            nowMs > lastSourceEndAtRef.current + 1400
+          ) {
+            stopPlaybackQueue();
+          }
+
           const activeWs = wsRef.current;
-          if (activeWs && activeWs.readyState === WebSocket.OPEN) {
-            try {
-              activeWs.send(JSON.stringify({ type: 'live:ping' }));
-            } catch {
-              // ignore transient ping error
-            }
+          if (!activeWs || activeWs.readyState !== WebSocket.OPEN) {
+            return;
+          }
+
+          if (reconnectingSinceRef.current > 0 && nowMs - reconnectingSinceRef.current > WS_RECONNECTING_TIMEOUT_MS) {
+            triggerAutoFallback(
+              optionsRef.current.language === 'Hindi'
+                ? 'लाइव कनेक्शन रुक गया था — हैंड्स-फ़्री वॉइस मोड चालू किया गया।'
+                : 'Live voice stalled while reconnecting — switched automatically to Hands-Free Voice mode.'
+            );
+            return;
+          }
+
+          if (isReadyRef.current && lastPongAtRef.current > 0 && nowMs - lastPongAtRef.current > WS_STALL_TIMEOUT_MS) {
+            triggerAutoFallback(
+              optionsRef.current.language === 'Hindi'
+                ? 'नेटवर्क धीमा या रुक गया था — हैंड्स-फ़्री वॉइस मोड चालू किया गया।'
+                : 'Connection stalled — switched automatically to Hands-Free Voice mode.'
+            );
+            return;
+          }
+
+          try {
+            activeWs.send(JSON.stringify({ type: 'live:ping' }));
+          } catch {
+            // ignore transient ping error
           }
         }, WS_HEARTBEAT_INTERVAL_MS);
 
@@ -1026,13 +1157,17 @@ export function useLiveTeacher(options: UseLiveTeacherOptions): UseLiveTeacherRe
           const nowMs = performance.now();
 
           if (activeSourcesRef.current.size > 0) {
-            if (rms >= BARGE_IN_RMS_THRESHOLD) {
-              bargeInUntilRef.current = nowMs + BARGE_IN_HOLD_MS;
-            }
-            if (nowMs > bargeInUntilRef.current) {
-              setMicLevel(Math.min(0.16, rms * 1.1));
-              setIsStudentSpeaking(false);
-              return;
+            if (lastSourceEndAtRef.current > 0 && Date.now() > lastSourceEndAtRef.current + 1400) {
+              stopPlaybackQueue();
+            } else {
+              if (rms >= BARGE_IN_RMS_THRESHOLD) {
+                bargeInUntilRef.current = nowMs + BARGE_IN_HOLD_MS;
+              }
+              if (nowMs > bargeInUntilRef.current) {
+                setMicLevel(Math.min(0.16, rms * 1.1));
+                setIsStudentSpeaking(false);
+                return;
+              }
             }
           }
 
@@ -1111,15 +1246,24 @@ export function useLiveTeacher(options: UseLiveTeacherOptions): UseLiveTeacherRe
     (text: string): boolean => {
       const ws = wsRef.current;
       const cleaned = text.trim();
-      if (!cleaned || !isReadyRef.current || !ws || ws.readyState !== WebSocket.OPEN) {
+      const stalled =
+        reconnectingSinceRef.current > 0 ||
+        (lastPongAtRef.current > 0 && Date.now() - lastPongAtRef.current > 18000);
+      if (!cleaned || !isReadyRef.current || !ws || ws.readyState !== WebSocket.OPEN || stalled) {
         return false;
       }
-      outputTurnResetRef.current = true;
-      inputTurnResetRef.current = true;
-      setLiveInputText(cleaned);
-      upsertLiveDialogue('student', cleaned, true);
-      ws.send(JSON.stringify({ type: 'live:text', text: cleaned }));
-      return true;
+      try {
+        outputTurnResetRef.current = true;
+        inputTurnResetRef.current = true;
+        liveOutputBufRef.current = '';
+        liveInputBufRef.current = cleaned;
+        setLiveInputText(cleaned);
+        upsertLiveDialogue('student', cleaned, true);
+        ws.send(JSON.stringify({ type: 'live:text', text: cleaned }));
+        return true;
+      } catch {
+        return false;
+      }
     },
     [upsertLiveDialogue]
   );

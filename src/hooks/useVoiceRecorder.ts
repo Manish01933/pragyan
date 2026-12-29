@@ -336,10 +336,13 @@ export function useVoiceRecorder(
           let transcript = '';
           let lastErr: Error | null = null;
           for (let attempt = 0; attempt < 2; attempt++) {
+            const controller = new AbortController();
+            const timeoutId = window.setTimeout(() => controller.abort(), 18000);
             try {
               const res = await fetch('/api/teacher/transcribe', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
+                signal: controller.signal,
                 body: JSON.stringify({
                   audioBase64: base64,
                   mimeType,
@@ -359,6 +362,8 @@ export function useVoiceRecorder(
               if (attempt === 0) {
                 await new Promise((r) => window.setTimeout(r, 350));
               }
+            } finally {
+              window.clearTimeout(timeoutId);
             }
           }
 

@@ -699,7 +699,20 @@ export function attachLiveTeacherSession(clientWs: WebSocket) {
       });
 
       sessionPromise = nextPromise;
-      const connectedSession = await nextPromise;
+      let connectTimeoutHandle: ReturnType<typeof setTimeout> | null = null;
+      let connectedSession: Session;
+      try {
+        connectedSession = await Promise.race([
+          nextPromise,
+          new Promise<Session>((_, reject) => {
+            connectTimeoutHandle = setTimeout(() => {
+              reject(new Error('Upstream Gemini Live connection timed out.'));
+            }, 12000);
+          }),
+        ]);
+      } finally {
+        if (connectTimeoutHandle) clearTimeout(connectTimeoutHandle);
+      }
 
       if (closed || myGen !== upstreamGenId) {
         try {

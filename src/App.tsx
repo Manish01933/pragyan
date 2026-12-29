@@ -190,8 +190,20 @@ function StudentCameraPreview({
     const el = videoRef.current;
     if (!el) return;
     el.srcObject = stream;
-    void el.play().catch(() => {});
+    const resumePreview = () => {
+      if (el.paused && el.srcObject === stream) {
+        void el.play().catch(() => {});
+      }
+    };
+    const handleVis = () => {
+      if (!document.hidden) resumePreview();
+    };
+    el.addEventListener('pause', resumePreview);
+    document.addEventListener('visibilitychange', handleVis);
+    resumePreview();
     return () => {
+      el.removeEventListener('pause', resumePreview);
+      document.removeEventListener('visibilitychange', handleVis);
       el.srcObject = null;
     };
   }, [stream]);
@@ -944,6 +956,7 @@ export default function App() {
     async () => {}
   );
   const introPlayedAudiblyRef = useRef<boolean>(false);
+  const isLiveRef = useRef<boolean>(false);
 
   useEffect(() => {
     voiceMutedRef.current = voiceMuted;
@@ -1134,52 +1147,81 @@ export default function App() {
     return unsub;
   }, [loadHistory]);
 
-  // Speak helper connected to the 8-state controller
+  // Speak helper connected to the 8-state controller with strict single-speaker priority
   const speakUtterance = useCallback(
     async (
       text: string,
       lang: TeachingLanguage,
       stateDuringSpeech: ProfessorAnimationState,
-      emotionDuringSpeech: RobotEmotion
+      emotionDuringSpeech: RobotEmotion,
+      priority: 'welcome' | 'normal' | 'urgent' = 'normal',
+      force = false
     ) => {
+      // Priority #1: Never speak via TTS / browser synthesis while Gemini Live Face-to-Face audio is active
+      if (isLiveRef.current) {
+        return { provider: 'muted' as ActiveTtsProviderName, fallbackReason: 'live-call-active' };
+      }
+
       setLastSpokenText(text);
       setSubtitleText(text);
       setRobotState(stateDuringSpeech);
       setRobotEmotion(emotionDuringSpeech);
 
-      const result = await teacherVoiceEngine.speak(text, lang, voiceMutedRef.current, {
-        onStart: (provider) => {
-          setActiveTtsProvider(provider);
-          setAutoplayNeedsTap(false);
-          setIntroHasStartedSpeaking(true);
-          setIsSpeaking(true);
+      const result = await teacherVoiceEngine.speak(
+        text,
+        lang,
+        voiceMutedRef.current,
+        {
+          onStart: (provider) => {
+            if (isLiveRef.current) {
+              teacherVoiceEngine.stop();
+              return;
+            }
+            setActiveTtsProvider(provider);
+            setAutoplayNeedsTap(false);
+            setIntroHasStartedSpeaking(true);
+            setIsSpeaking(true);
+          },
+          onAmplitude: (amp) => {
+            audioAmplitudeRef.current = amp;
+          },
+          onEnd: () => {
+            audioAmplitudeRef.current = 0;
+            setIsSpeaking(false);
+          },
+          onAutoplayBlocked: () => {
+            if (priority === 'welcome' && !hasStartedCustomTopicRef.current) {
+              setAutoplayNeedsTap(true);
+            }
+            setIsSpeaking(false);
+          },
+          onFallbackNotice: (reason) => {
+            setBannerNotice(
+              reason ||
+                'Using browser speech synthesis fallback. Select a billing-enabled API key in Settings > Secrets for higher Gemini TTS quota.'
+            );
+          },
         },
-        onAmplitude: (amp) => {
-          audioAmplitudeRef.current = amp;
-        },
-        onEnd: () => {
-          audioAmplitudeRef.current = 0;
-          setIsSpeaking(false);
-        },
-        onAutoplayBlocked: () => {
-          setAutoplayNeedsTap(true);
-          setIsSpeaking(false);
-        },
-        onFallbackNotice: (reason) => {
-          setBannerNotice(
-            reason ||
-              'Using browser speech synthesis fallback. Select a billing-enabled API key in Settings > Secrets for higher Gemini TTS quota.'
-          );
-        },
-      });
+        { priority, force }
+      );
       return result;
     },
     []
   );
 
-  // Automatic classroom opening welcome sequence (localized to active Hindi / Hinglish / English)
+  // Automatic classroom opening welcome sequence (lowest priority — never interrupts syllabus, homework, or live call!)
   const playOpeningWelcome = useCallback(
-    async (overrideLanguage?: TeachingLanguage) => {
+    async (overrideLanguage?: TeachingLanguage, isManualTap = false) => {
+      if (
+        !isManualTap &&
+        (isLiveRef.current ||
+          hasStartedCustomTopicRef.current ||
+          activeHomeworkSeqRef.current ||
+          teacherVoiceEngine.isSpeaking())
+      ) {
+        return;
+      }
+      if (isLiveRef.current) return;
       const targetLang = overrideLanguage || language;
       const knownName = studentRegistration?.studentName || (displayName !== 'Student' ? displayName : undefined);
       const greeting = getOpeningGreeting(targetLang, knownName);
@@ -1189,7 +1231,28 @@ export default function App() {
       setActiveActionLabel(copyLabels.welcomingStatus);
       sceneHandleRef.current?.setLanguageWelcome(targetLang);
       await teacherVoiceEngine.unlockAudio();
-      const res = await speakUtterance(greeting, targetLang, 'WELCOME', 'friendly');
+      // Re-check after async unlock so welcome NEVER cuts into syllabus/homework/live audio that started meanwhile!
+      if (
+        token !== sequenceTokenRef.current ||
+        isLiveRef.current ||
+        (!isManualTap &&
+          (hasStartedCustomTopicRef.current ||
+            activeHomeworkSeqRef.current ||
+            teacherVoiceEngine.getActivePriority() > 1))
+      ) {
+        return;
+      }
+      const res = await speakUtterance(
+        greeting,
+        targetLang,
+        'WELCOME',
+        'friendly',
+        'welcome',
+        isManualTap
+      );
+      if (res.fallbackReason === 'preempted-by-higher-priority' || res.fallbackReason === 'live-call-active') {
+        return;
+      }
       if (token === sequenceTokenRef.current) {
         if (res.autoplayBlocked) {
           setAutoplayNeedsTap(true);
@@ -1268,7 +1331,7 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, []);
 
-  // Unlock audio synchronously on the very first user gesture so intro starts immediately on strict autoplay browsers
+  // Unlock audio synchronously on the very first tap on blank classroom area so intro starts without colliding with buttons/syllabus
   useEffect(() => {
     if (!autoplayNeedsTap && introPlayedAudiblyRef.current) return;
     let firedIntro = false;
@@ -1277,9 +1340,17 @@ export default function App() {
         firedIntro ||
         introPlayedAudiblyRef.current ||
         hasStartedCustomTopicRef.current ||
+        activeHomeworkSeqRef.current ||
+        isLiveRef.current ||
+        teacherVoiceEngine.isSpeaking() ||
         voiceMutedRef.current
       ) {
-        if (introPlayedAudiblyRef.current || hasStartedCustomTopicRef.current) {
+        if (
+          introPlayedAudiblyRef.current ||
+          hasStartedCustomTopicRef.current ||
+          activeHomeworkSeqRef.current ||
+          isLiveRef.current
+        ) {
           setAutoplayNeedsTap(false);
         }
         return;
@@ -1294,7 +1365,7 @@ export default function App() {
       if (
         target &&
         target.closest(
-          'input, textarea, select, [data-skip-intro-gesture="true"], [aria-label*="Mute"], [aria-label*="Stop"], [aria-label*="Camera"], [aria-label*="Face-to-Face"], [aria-label*="Send"], [aria-label*="microphone"], [aria-label*="Close"]'
+          'button, a, [role="button"], input, textarea, select, [data-skip-intro-gesture="true"]'
         )
       ) {
         return;
@@ -1847,29 +1918,40 @@ export default function App() {
         }
       };
 
+      const streamController = new AbortController();
+      const streamTimeout = window.setTimeout(() => streamController.abort(), 38000);
       try {
         const res = await fetch('/api/teacher/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: streamController.signal,
           body: JSON.stringify(requestPayload),
         });
 
         if (!res.ok || !res.body) {
-          const fallbackRes = await fetch('/api/teacher/respond', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(requestPayload),
-          });
-          if (!fallbackRes.ok) {
-            const errJson = await fallbackRes.json().catch(() => ({}));
-            throw new Error(errJson.error || `Teacher server error (${fallbackRes.status})`);
+          window.clearTimeout(streamTimeout);
+          const fallbackController = new AbortController();
+          const fallbackTimeout = window.setTimeout(() => fallbackController.abort(), 30000);
+          try {
+            const fallbackRes = await fetch('/api/teacher/respond', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              signal: fallbackController.signal,
+              body: JSON.stringify(requestPayload),
+            });
+            if (!fallbackRes.ok) {
+              const errJson = await fallbackRes.json().catch(() => ({}));
+              throw new Error(errJson.error || `Teacher server error (${fallbackRes.status})`);
+            }
+            const data = (await fallbackRes.json()) as TeacherLessonResponse;
+            await applyCompletedResponse(data);
+            return;
+          } finally {
+            window.clearTimeout(fallbackTimeout);
           }
-          const data = (await fallbackRes.json()) as TeacherLessonResponse;
-          await applyCompletedResponse(data);
-          return;
         }
 
-        // Parse Server-Sent Events stream progressively
+        // Parse Server-Sent Events stream progressively with per-chunk idle timeout so mobile drops never freeze UI
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
@@ -1881,7 +1963,16 @@ export default function App() {
         const streamedActions: TeachingAction[] = [];
 
         while (true) {
-          const { value, done } = await reader.read();
+          let readTimer = 0;
+          const { value, done } = await Promise.race([
+            reader.read(),
+            new Promise<never>((_, reject) => {
+              readTimer = window.setTimeout(() => {
+                streamController.abort();
+                reject(new Error('Response connection stalled — please try again.'));
+              }, 22000);
+            }),
+          ]).finally(() => window.clearTimeout(readTimer));
           if (done) break;
           buffer += decoder.decode(value, { stream: true });
 
@@ -1947,8 +2038,17 @@ export default function App() {
         setRobotEmotion('friendly');
         setRobotState('IDLE');
         setActiveActionLabel('Ready');
-        const msg = err instanceof Error ? err.message : 'Unable to reach Professor Nova.';
+        const isAbort = err instanceof Error && err.name === 'AbortError';
+        const msg = isAbort
+          ? language === 'Hindi'
+            ? 'नेटवर्क धीमा होने से जवाब रुक गया था — कृपया दोबारा पूछें।'
+            : 'Reply timed out due to slow network — please ask again.'
+          : err instanceof Error
+          ? err.message
+          : 'Unable to reach Professor Nova.';
         setBannerNotice(msg);
+      } finally {
+        window.clearTimeout(streamTimeout);
       }
     },
     [
@@ -2642,7 +2742,9 @@ export default function App() {
         : language === 'Hindi'
         ? 'हेलो स्टूडेंट! क्या मैं तुम्हारा नाम जान सकती हूँ? अपना नाम बताओ, और आज किस टॉपिक पर पढ़ना चाहते हो या फिर होमवर्क करना चाहते हो?'
         : 'Hello student! Kya main tumhara naam jaan sakti hoon? Apna naam batao, aur aaj kis topic par padhna chahte ho ya phir homework karna chahte ho?';
-      void speakUtterance(cameraIntro, language, 'SPEAKING', 'friendly').then(() => {
+      sequenceTokenRef.current++;
+      seqRunTokenRef.current++;
+      void speakUtterance(cameraIntro, language, 'SPEAKING', 'friendly', 'urgent', true).then(() => {
         setRobotState('LISTENING');
         window.setTimeout(() => {
           void startRecordingRef.current();
@@ -2650,6 +2752,21 @@ export default function App() {
       });
     },
   });
+
+  // Enforce strict single-speaker Priority #1: whenever Live Call is active, silence all TTS/browser speech & cancel queued tokens
+  useEffect(() => {
+    isLiveRef.current = liveTeacher.isLive;
+    if (liveTeacher.isLive) {
+      sequenceTokenRef.current++;
+      seqRunTokenRef.current++;
+      window.clearTimeout(autoTalkTimerRef.current);
+      window.clearInterval(seqCountdownTimerRef.current);
+      setSeqCountdownSec(null);
+      setAutoplayNeedsTap(false);
+      setIntroHasStartedSpeaking(true);
+      teacherVoiceEngine.stop();
+    }
+  }, [liveTeacher.isLive]);
 
   const handleToggleFaceToFace = useCallback(() => {
     setHomeworkMenuOpen(false);
@@ -2846,7 +2963,7 @@ export default function App() {
       setActiveActionLabel(`State: ${nextState}`);
 
       if (nextState === 'WELCOME') {
-        void playOpeningWelcome();
+        void playOpeningWelcome(undefined, true);
       } else if (nextState === 'CELEBRATING') {
         setRobotEmotion('celebrating');
         setSubtitleText('Wonderful job! You solved that accurately — keep up the brilliant thinking!');
@@ -4054,7 +4171,7 @@ export default function App() {
           }
         }}
         onToggleFullscreen={() => void toggleFullscreen()}
-        onReplayWelcome={() => void playOpeningWelcome()}
+        onReplayWelcome={() => void playOpeningWelcome(undefined, true)}
         onOpenAdmin={() => setAdminModalOpen(true)}
         onSignIn={() => void handleSignIn()}
         onSignOut={() => void handleSignOut()}
@@ -4375,7 +4492,7 @@ export default function App() {
                     onClick={() => {
                       teacherVoiceEngine.unlockAudioSync();
                       setAutoplayNeedsTap(false);
-                      void playOpeningWelcome();
+                      void playOpeningWelcome(undefined, true);
                     }}
                     className="rounded bg-amber-400 px-2.5 py-0.5 text-[11px] font-bold text-slate-950 shadow hover:bg-amber-300"
                   >
@@ -4571,7 +4688,7 @@ export default function App() {
                     onClick={() => {
                       teacherVoiceEngine.unlockAudioSync();
                       setAutoplayNeedsTap(false);
-                      void playOpeningWelcome();
+                      void playOpeningWelcome(undefined, true);
                     }}
                     className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-[11px] font-bold text-slate-950 shadow hover:bg-amber-300 whitespace-nowrap"
                   >
