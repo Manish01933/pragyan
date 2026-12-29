@@ -193,11 +193,12 @@ async function generateJsonWithModelFallback(
   responseSchema: unknown,
   options: { preferFast?: boolean; timeoutMs?: number } = {}
 ) {
-  const timeoutMs = options.timeoutMs ?? 28000;
-  const primaryModel = options.preferFast ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
-  const primaryThinking = options.preferFast ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
-  const fallbackModel = options.preferFast ? 'gemini-4-hydrogen' : 'gemini-3.5-flash-lite';
-  const fallbackThinking = options.preferFast ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL;
+  const preferFast = options.preferFast ?? true;
+  const timeoutMs = options.timeoutMs ?? 22000;
+  const primaryModel = preferFast ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
+  const primaryThinking = preferFast ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
+  const fallbackModel = preferFast ? 'gemini-4-hydrogen' : 'gemini-3.5-flash-lite';
+  const fallbackThinking = preferFast ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL;
 
   try {
     return await withGeminiRetry(
@@ -218,7 +219,7 @@ async function generateJsonWithModelFallback(
           timeoutMs,
           primaryModel
         ),
-      options.preferFast ? 0 : 1
+      preferFast ? 0 : 1
     );
   } catch (primaryErr) {
     const msg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
@@ -1118,7 +1119,7 @@ AUTHENTIC HUMAN TEACHER & STRICT HONESTY RULES:
         userPrompt,
         maxTokens: 2800,
         temperature: 0.35,
-        maxAttempts: 3,
+        maxAttempts: 2,
         validator: (obj) =>
           typeof obj.topic === 'string' &&
           Array.isArray(obj.actions) &&

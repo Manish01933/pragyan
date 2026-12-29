@@ -609,7 +609,7 @@ export async function generateOpenRouterJson(opts: {
   const now = Date.now();
   const healthy = ranked.filter((m) => m.cooldownUntil <= now);
   const pool = healthy.length > 0 ? healthy : ranked;
-  const maxAttempts = Math.min(4, Math.max(1, opts.maxAttempts ?? 3));
+  const maxAttempts = Math.min(4, Math.max(1, opts.maxAttempts ?? 2));
   const candidates = pool.slice(0, maxAttempts);
 
   if (candidates.length === 0) {
@@ -623,7 +623,7 @@ export async function generateOpenRouterJson(opts: {
     const model = candidates[i];
     const started = Date.now();
     const controller = new AbortController();
-    const timeoutMs = i === 0 ? 14000 : 18000;
+    const timeoutMs = i === 0 ? 5500 : 6500;
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     try {

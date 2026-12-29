@@ -117,7 +117,8 @@ async function callGeminiJson(
   responseSchema: unknown,
   options: { preferFast?: boolean; timeoutMs?: number } = {}
 ): Promise<string> {
-  const timeoutMs = options.timeoutMs ?? 26000;
+  const preferFast = options.preferFast ?? true;
+  const timeoutMs = options.timeoutMs ?? 22000;
 
   if (typeof contents === 'string' && isOpenRouterConfigured()) {
     try {
@@ -130,7 +131,7 @@ async function callGeminiJson(
         userPrompt: contents,
         maxTokens: 2400,
         temperature: 0.35,
-        maxAttempts: 3,
+        maxAttempts: 2,
       });
       if (orRes.text) return orRes.text;
     } catch (err) {
@@ -142,10 +143,10 @@ async function callGeminiJson(
   }
 
   const ai = getTutorAi();
-  const primaryModel = options.preferFast ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
-  const primaryThinking = options.preferFast ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
-  const fallbackModel = options.preferFast ? 'gemini-4-hydrogen' : 'gemini-3.5-flash-lite';
-  const fallbackThinking = options.preferFast ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL;
+  const primaryModel = preferFast ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
+  const primaryThinking = preferFast ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
+  const fallbackModel = preferFast ? 'gemini-4-hydrogen' : 'gemini-3.5-flash-lite';
+  const fallbackThinking = preferFast ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL;
 
   try {
     const res = await retryTransient(
@@ -164,7 +165,7 @@ async function callGeminiJson(
           timeoutMs,
           primaryModel
         ),
-      options.preferFast ? 0 : 1
+      preferFast ? 0 : 1
     );
     const text = (res.text ?? '').trim();
     if (!text) throw new Error('Empty JSON output from Gemini.');
