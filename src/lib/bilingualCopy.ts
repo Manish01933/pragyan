@@ -11,20 +11,21 @@ export interface OpeningBoardCopy {
 }
 
 export function getOpeningGreeting(language: TeachingLanguage, studentName?: string): string {
-  const cleanName = studentName && studentName.trim() && studentName.trim().toLowerCase() !== 'student'
-    ? studentName.trim()
-    : '';
+  const cleanName =
+    studentName && studentName.trim() && studentName.trim().toLowerCase() !== 'student'
+      ? studentName.trim()
+      : '';
   const greetPrefix = cleanName ? `Hello ${cleanName}!` : 'Hello students!';
   if (language === 'Hindi') {
-    return `${greetPrefix} Welcome to Guru Gyan AI, your personal AI Guru. Learn with me! मैं English, Hindi, Punjabi किसी भी भाषा में आपके साथ बात कर सकती हूँ। मुझसे बात करने के लिए नीचे दिए गए कैमरा ऑप्शन पर क्लिक करो! अगर आप अपना होमवर्क करना चाहते हैं, तो नीचे Upload में जाकर होमवर्क अपलोड कर दो या फिर मुझे कैमरा स्क्रीन पर दिखा दो!`;
+    return `${greetPrefix} मुझे बनाया है रियलिटी अनविल्ड AI TECH AND SOLUTION ने। मेरा काम आपको study के साथ-साथ आपको हर प्रकार के एग्जाम की तैयारी भी करवाना है। हो सकता है अभी मेरा पढ़ाने का तरीका शायद थोड़ा अलग हो क्योंकि अभी मुझे day by day update किया जा रहा है। मुझे मेरी छोटी-छोटी गलतियाँ बताते रहें। धन्यवाद!`;
   }
   if (language === 'Punjabi') {
-    return `${greetPrefix} ਜੀ ਆਇਆਂ ਨੂੰ Guru Gyan AI ਵਿੱਚ! ਮੈਂ ਤੁਹਾਡੀ AI ਗੁਰੂ ਹਾਂ। ਮੈਂ English, Hindi ਅਤੇ Punjabi ਕਿਸੇ ਵੀ ਭਾਸ਼ਾ ਵਿੱਚ ਤੁਹਾਡੇ ਨਾਲ ਗੱਲ ਕਰ ਸਕਦੀ ਹਾਂ। ਗੱਲ ਕਰਨ ਲਈ ਹੇਠਾਂ Camera ਬਟਨ ਦਬਾਓ! ਜੇ ਤੁਸੀਂ ਆਪਣਾ ਹੋਮਵਰਕ ਕਰਨਾ ਚਾਹੁੰਦੇ ਹੋ, ਤਾਂ ਹੇਠਾਂ Upload ਵਿੱਚ ਜਾ ਕੇ ਹੋਮਵਰਕ ਅਪਲੋਡ ਕਰ ਦਿਓ ਜਾਂ ਫਿਰ ਮੈਨੂੰ ਕੈਮਰਾ ਸਕ੍ਰੀਨ ਉੱਤੇ ਦਿਖਾ ਦਿਓ!`;
+    return `${greetPrefix} ਮੈਨੂੰ ਬਣਾਇਆ ਹੈ ਰੀਐਲਿਟੀ ਅਨਵੀਲਡ AI TECH AND SOLUTION ਨੇ। ਮੇਰਾ ਕੰਮ ਤੁਹਾਨੂੰ study ਦੇ ਨਾਲ-ਨਾਲ ਹਰ ਪ੍ਰਕਾਰ ਦੇ ਇਮਤਿਹਾਨ ਦੀ ਤਿਆਰੀ ਵੀ ਕਰਵਾਉਣਾ ਹੈ। ਹੋ ਸਕਦਾ ਹੈ ਹੁਣ ਮੇਰਾ ਪੜ੍ਹਾਉਣ ਦਾ ਤਰੀਕਾ ਸ਼ਾਇਦ ਥੋੜ੍ਹਾ ਵੱਖਰਾ ਹੋਵੇ ਕਿਉਂਕਿ ਹੁਣ ਮੈਨੂੰ day by day update ਕੀਤਾ ਜਾ ਰਿਹਾ ਹੈ। ਮੈਨੂੰ ਮੇਰੀਆਂ ਛੋਟੀਆਂ-ਛੋਟੀਆਂ ਗ਼ਲਤੀਆਂ ਦੱਸਦੇ ਰਹੋ। ਧੰਨਵਾਦ!`;
   }
   if (language === 'Hinglish') {
-    return `${greetPrefix} Welcome to Guru Gyan AI, your personal AI Guru. Learn with me! Main English, Hindi, Punjabi kisi bhi bhasha mein aapke saath baat kar sakti hoon. Mujhse baat karne ke liye neeche diye gaye Camera option par click karo! Agar aap apna homework karna chahte hain, to neeche Upload mein jaakar homework upload kar do ya fir mujhe camera screen par dikha do!`;
+    return `${greetPrefix} Mujhe banaya hai Reality Unveiled AI TECH AND SOLUTION ne. Mera kaam aapko study ke saath-saath har prakar ke exam ki tyari bhi karwana hai. Ho sakta hai abhi mera padhane ka tareeka shayad thoda alag ho kyunki abhi mujhe day by day update kiya ja raha hai. Mujhe meri chhoti-chhoti galtiyan batate rahein. Dhanyavaad!`;
   }
-  return `${greetPrefix} Welcome to Guru Gyan AI, your personal AI Guru. Learn with me! मैं English, Hindi, Punjabi किसी भी भाषा में आपके साथ बात कर सकती हूँ। मुझसे बात करने के लिए नीचे दिए गए Camera ऑप्शन पर क्लिक करो! अगर आप अपना होमवर्क करना चाहते हैं, तो नीचे Upload में जाकर होमवर्क अपलोड कर दो या फिर मुझे कैमरा स्क्रीन पर दिखा दो!`;
+  return `${greetPrefix} मुझे बनाया है रियलिटी अनविल्ड AI TECH AND SOLUTION ने। मेरा काम आपको study के साथ-साथ आपको हर प्रकार के एग्जाम की तैयारी भी करवाना है। हो सकता है अभी मेरा पढ़ाने का तरीका शायद थोड़ा अलग हो क्योंकि अभी मुझे day by day update किया जा रहा है। मुझे मेरी छोटी-छोटी गलतियाँ बताते रहें। धन्यवाद!`;
 }
 
 export function getAskSubjectPrompt(language: TeachingLanguage): string {

@@ -1146,7 +1146,7 @@ export function UnifiedIntroBoard({
             </div>
           </div>
 
-          <p className="mt-2 line-clamp-3 text-sm leading-relaxed text-stone-100">{liveCaption}</p>
+          <p className="mt-2 line-clamp-5 text-sm leading-relaxed text-stone-100">{liveCaption}</p>
 
           <div className="mt-3 flex items-center gap-2">
             {autoplayNeedsTap && !introHasStartedSpeaking ? (
