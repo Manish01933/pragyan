@@ -14,6 +14,11 @@ import type {
   TutorQuizQuestion,
   VivaQuestionEvaluation,
 } from '../types/classroom.ts';
+import type {
+  CurrentAffairsCapsule,
+  CurrentAffairsItem,
+  GovtMockQuestion,
+} from '../data/govtExams.ts';
 import {
   generateOpenRouterJson,
   isOpenRouterConfigured,
@@ -742,6 +747,286 @@ export async function generateStudySheet(input: {
     practiceQuestions: Array.isArray(parsed.practiceQuestions)
       ? parsed.practiceQuestions.slice(0, 6)
       : [],
+  };
+}
+
+// ============================================================================
+// 5. Indian Government Exam Pattern Timed Mock Test Generator
+// ============================================================================
+
+const GOVT_MOCK_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    title: { type: Type.STRING, description: 'Concise mock test title (under 70 chars).' },
+    questions: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          question: { type: Type.STRING, description: 'Exam-authentic multiple-choice question.' },
+          choices: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: 'Exactly 4 distinct, plausible answer options.',
+          },
+          correctIndex: { type: Type.INTEGER, description: '0-based index (0 to 3).' },
+          explanation: {
+            type: Type.STRING,
+            description: 'Clear 1-3 sentence step-by-step exam solution.',
+          },
+          shortcutTrick: {
+            type: Type.STRING,
+            description: 'Fast 1-line exam shortcut trick, elimination tip, or memory mnemonic.',
+          },
+          subjectTag: {
+            type: Type.STRING,
+            description: 'Short subject/topic tag (2-4 words) for weak-topic tracking.',
+          },
+          difficulty: {
+            type: Type.STRING,
+            enum: ['easy', 'medium', 'hard'],
+          },
+        },
+        required: [
+          'question',
+          'choices',
+          'correctIndex',
+          'explanation',
+          'shortcutTrick',
+          'subjectTag',
+          'difficulty',
+        ],
+      },
+    },
+  },
+  required: ['title', 'questions'],
+};
+
+export async function generateGovtExamMockTest(input: {
+  examName: string;
+  subjectLabel: string;
+  topic: string;
+  count: number;
+  difficulty: 'easy' | 'medium' | 'hard' | 'mixed';
+  gradeLevel: GradeLevel;
+  language: TeachingLanguage;
+}): Promise<{ title: string; questions: GovtMockQuestion[] }> {
+  const count = Math.max(5, Math.min(20, Math.round(input.count || 10)));
+  const difficultyGuide =
+    input.difficulty === 'mixed'
+      ? 'Match real exam difficulty distribution (roughly 30% easy, 50% medium, 20% hard).'
+      : `Keep all questions strictly at ${input.difficulty.toUpperCase()} level.`;
+
+  const systemInstruction = `You are a senior Indian competitive exam paper setter inside GURUGYAN AI.
+Create an authentic, factually accurate timed mock test strictly modelled on ${input.examName} previous-year question patterns.
+1. Generate EXACTLY ${count} high-yield multiple-choice questions with 4 plausible, distinct choices each.
+2. Verify EVERY answer mathematically and factually so \`correctIndex\` (0..3) is 100% correct.
+3. For every question, include:
+   - \`explanation\`: crisp step-by-step solution.
+   - \`shortcutTrick\`: practical 1-line speed trick, formula shortcut, or mnemonic to solve it in under 30 seconds.
+   - \`subjectTag\`: concise 2-4 word topic tag (e.g. "Percentage", "Indian Polity", "Syllogism") for weak-topic detection.
+4. ${difficultyGuide}
+5. Avoid duplicate questions or trivial fillers.
+6. ${getLangDirective(input.language)}`;
+
+  const prompt = [
+    `Target Exam: ${input.examName}`,
+    `Section / Subject: ${input.subjectLabel}`,
+    `Focus Topic: ${input.topic}`,
+    `Student Profile Level: ${input.gradeLevel}`,
+    `Total Questions Required: ${count}`,
+    `Difficulty Mode: ${input.difficulty}`,
+  ].join('\n');
+
+  const rawJson = await callGeminiJson(prompt, systemInstruction, GOVT_MOCK_SCHEMA, {
+    preferFast: true,
+    timeoutMs: 26000,
+    maxOutputTokens: Math.min(4800, 1400 + count * 210),
+  });
+
+  const parsed = safeParseJson<{
+    title?: string;
+    questions?: Array<Partial<GovtMockQuestion>>;
+  }>(rawJson);
+
+  const questions: GovtMockQuestion[] = (parsed.questions || [])
+    .filter((q) => q.question && Array.isArray(q.choices) && q.choices.length >= 2)
+    .slice(0, count)
+    .map((q, idx) => {
+      const cleanChoices = (q.choices || []).slice(0, 4).map((c) => String(c).trim().slice(0, 120));
+      while (cleanChoices.length < 4) {
+        cleanChoices.push(`Option ${cleanChoices.length + 1}`);
+      }
+      const rawIdx = typeof q.correctIndex === 'number' ? q.correctIndex : 0;
+      const clampedIdx = Math.max(0, Math.min(3, Math.floor(rawIdx)));
+      const diff: GovtMockQuestion['difficulty'] =
+        q.difficulty === 'easy' || q.difficulty === 'hard' ? q.difficulty : 'medium';
+      return {
+        id: `gq_${Date.now()}_${idx}`,
+        question: String(q.question).trim().slice(0, 320),
+        choices: cleanChoices,
+        correctIndex: clampedIdx,
+        explanation: String(q.explanation || 'Review the core rule for this question type.').trim(),
+        shortcutTrick: q.shortcutTrick ? String(q.shortcutTrick).trim().slice(0, 220) : undefined,
+        subjectTag: String(q.subjectTag || input.subjectLabel).trim().slice(0, 48),
+        difficulty: diff,
+      };
+    });
+
+  if (questions.length === 0) {
+    throw new Error('Could not generate mock test questions. Please retry.');
+  }
+
+  return {
+    title: (parsed.title || `${input.examName} Mock Test`).trim().slice(0, 80),
+    questions,
+  };
+}
+
+// ============================================================================
+// 6. Daily Current Affairs & Exam Capsule (Google Search grounded when available)
+// ============================================================================
+
+const CURRENT_AFFAIRS_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    items: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          category: {
+            type: Type.STRING,
+            description: 'Short category: Polity, Economy, ISRO/Tech, Defence, Sports, Awards, World, or Environment.',
+          },
+          headline: { type: Type.STRING, description: 'Crisp exam headline under 85 chars.' },
+          summary: { type: Type.STRING, description: 'Clear 1-2 sentence exam-relevant fact.' },
+          examTip: {
+            type: Type.STRING,
+            description: 'Likely MCQ question angle or key static fact linked to this news.',
+          },
+        },
+        required: ['category', 'headline', 'summary', 'examTip'],
+      },
+    },
+  },
+  required: ['items'],
+};
+
+export async function generateCurrentAffairsCapsule(input: {
+  examName: string;
+  language: TeachingLanguage;
+  focusCategory?: string;
+}): Promise<CurrentAffairsCapsule> {
+  const todayLabel = new Date().toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+  const focusClause =
+    input.focusCategory && input.focusCategory !== 'All'
+      ? `Focus mainly on "${input.focusCategory}" news relevant to Indian competitive exams.`
+      : 'Cover a balanced mix of Indian Polity, Economy/RBI, Science/ISRO, Defence, Sports, Awards, and International Summits.';
+
+  const systemInstruction = `You are GURUGYAN AI's Current Affairs Editor for Indian Government Exams (${input.examName}).
+Provide 6 high-yield, factually accurate recent current affairs items that are frequently asked in SSC, Banking, Railway, Defence, and State/UPSC exams.
+1. ${focusClause}
+2. Include exact names, organizations, ministries, awards, or key figures when relevant.
+3. For each item give a crisp \`examTip\` showing the likely MCQ question or linked static GK article/HQ.
+4. Never fabricate uncertain dates or fake breaking events.
+5. ${getLangDirective(input.language)}`;
+
+  const prompt = `Target Exam: ${input.examName}
+Date Context: ${todayLabel}
+Generate 6 crisp exam-ready Current Affairs capsule items as strict JSON.`;
+
+  let grounded = false;
+  const sources: Array<{ title: string; url: string }> = [];
+  let rawJson = '';
+
+  // Try live Google Search grounding first via Gemini
+  try {
+    const ai = getTutorAi();
+    const res = await withTimeout(
+      ai.models.generateContent({
+        model: 'gemini-3.5-flash-lite',
+        contents: `${prompt}\n\nReturn ONLY a JSON object with shape: {"items":[{"category":"","headline":"","summary":"","examTip":""}]}`,
+        config: {
+          systemInstruction,
+          tools: [{ googleSearch: {} }],
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          maxOutputTokens: 2048,
+        },
+      }),
+      20000,
+      'current-affairs-grounded'
+    );
+    const candidateText = (res.text ?? '').trim();
+    if (candidateText) {
+      rawJson = candidateText;
+      const chunks =
+        (res as any)?.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+      for (const ch of chunks) {
+        const uri = ch?.web?.uri;
+        const title = ch?.web?.title;
+        if (typeof uri === 'string' && uri.startsWith('http')) {
+          if (!sources.some((s) => s.url === uri) && sources.length < 5) {
+            sources.push({
+              title: typeof title === 'string' && title.trim() ? title.trim().slice(0, 60) : 'Source',
+              url: uri,
+            });
+          }
+        }
+      }
+      grounded = sources.length > 0;
+    }
+  } catch (err) {
+    console.warn(
+      '[geminiTutorSuite] Grounded current affairs fallback -> structured JSON:',
+      err instanceof Error ? err.message : err
+    );
+  }
+
+  let parsed: { items?: Array<Partial<CurrentAffairsItem>> } = {};
+  if (rawJson) {
+    try {
+      parsed = safeParseJson<{ items?: Array<Partial<CurrentAffairsItem>> }>(rawJson);
+    } catch {
+      parsed = {};
+    }
+  }
+
+  if (!Array.isArray(parsed.items) || parsed.items.length === 0) {
+    grounded = false;
+    const fallbackJson = await callGeminiJson(prompt, systemInstruction, CURRENT_AFFAIRS_SCHEMA, {
+      preferFast: true,
+      timeoutMs: 18000,
+      maxOutputTokens: 2000,
+    });
+    parsed = safeParseJson<{ items?: Array<Partial<CurrentAffairsItem>> }>(fallbackJson);
+  }
+
+  const items: CurrentAffairsItem[] = (parsed.items || [])
+    .filter((it) => it && (it.headline || it.summary))
+    .slice(0, 8)
+    .map((it, idx) => ({
+      id: `ca_${Date.now()}_${idx}`,
+      category: String(it.category || 'National').trim().slice(0, 28),
+      headline: String(it.headline || 'Exam Update').trim().slice(0, 120),
+      summary: String(it.summary || '').trim().slice(0, 320),
+      examTip: String(it.examTip || 'Revise linked static GK facts.').trim().slice(0, 220),
+    }));
+
+  if (items.length === 0) {
+    throw new Error('Could not load Current Affairs capsule. Please try again.');
+  }
+
+  return {
+    dateLabel: todayLabel,
+    generatedAtMs: Date.now(),
+    grounded,
+    items,
+    sources,
   };
 }
 

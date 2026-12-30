@@ -54,6 +54,20 @@ import { AdminDashboardModal } from './components/AdminDashboardModal';
 import { SyllabusOnboardingModal } from './components/SyllabusOnboardingModal';
 import { StudentProgressModal } from './components/StudentProgressModal';
 import { UploadHomeworkModal } from './components/UploadHomeworkModal';
+import { GovtMockTestModal } from './components/GovtMockTestModal';
+import { GovtSpeedGymModal } from './components/GovtSpeedGymModal';
+import { UnifiedIntroBoard } from './components/UnifiedIntroBoard';
+import type { GovtPrepTab, StartGovtMockPayload } from './components/GovtExamPrepPanel';
+import {
+  GOVT_EXAM_PRESETS,
+  createDefaultGovtDailyTasks,
+  getLocalIsoDate,
+  type GovtExamPlan,
+  type GovtLeaderboardEntry,
+  type GovtMistakeItem,
+  type GovtMockHistoryItem,
+  type GovtSpeedGymBest,
+} from './data/govtExams';
 import { GUIDED_LESSONS } from './data/guidedLessons';
 import { playQuizSoundEffect } from './lib/celebrationEffects';
 import type { BoardLivePayload } from './three/whiteboardCanvas';
@@ -68,8 +82,12 @@ import { useLiveTeacher } from './hooks/useLiveTeacher';
 import { useVoiceRecorder } from './hooks/useVoiceRecorder';
 import {
   auth,
+  deleteGovtExamMockFromCloud,
   deleteHomeworkHistoryFromCloud,
   deleteStudentSyllabusFromCloud,
+  fetchGovtExamMocksFromCloud,
+  fetchGovtExamPlanFromCloud,
+  fetchGovtLeaderboard,
   fetchHomeworkHistoryFromCloud,
   fetchLearningHistory,
   fetchMyStudentRegistration,
@@ -79,6 +97,9 @@ import {
   getTodayIsoDate,
   incrementStudentCounter,
   loadOrCreateStudentProfile,
+  publishGovtLeaderboardEntry,
+  saveGovtExamMockToCloud,
+  saveGovtExamPlanToCloud,
   saveHomeworkHistoryToCloud,
   saveLearningHistoryEntry,
   saveStudentRegistrationToCloud,
@@ -879,6 +900,58 @@ export default function App() {
   const [studySheet, setStudySheet] = useState<StudySheetDocument | null>(null);
   const [tutorBusyAction, setTutorBusyAction] = useState<string | null>(null);
   const [celebrationEvent, setCelebrationEvent] = useState<CelebrationBurstEvent | null>(null);
+  const [govtMockOpen, setGovtMockOpen] = useState(false);
+  const [govtMockConfig, setGovtMockConfig] = useState<StartGovtMockPayload | null>(null);
+  const [govtMockHistory, setGovtMockHistory] = useState<GovtMockHistoryItem[]>(() => {
+    try {
+      const raw = localStorage.getItem('gurugyan_govt_mocks_v1');
+      return raw ? (JSON.parse(raw) as GovtMockHistoryItem[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [govtMistakeBook, setGovtMistakeBook] = useState<GovtMistakeItem[]>(() => {
+    try {
+      const raw = localStorage.getItem('gurugyan_govt_mistakes_v1');
+      return raw ? (JSON.parse(raw) as GovtMistakeItem[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [govtExamPlan, setGovtExamPlan] = useState<GovtExamPlan>(() => {
+    try {
+      const raw = localStorage.getItem('gurugyan_govt_plan_v1');
+      if (raw) return JSON.parse(raw) as GovtExamPlan;
+    } catch {
+      // ignore
+    }
+    return {
+      targetExamId: 'ssc',
+      customExamName: '',
+      dailyHours: '2 hrs',
+      targetWeeks: '8 weeks',
+      streakCount: 0,
+      lastActiveDate: getLocalIsoDate(),
+      tasks: createDefaultGovtDailyTasks('SSC', false),
+      updatedAtMs: Date.now(),
+    };
+  });
+  const govtPlanDirtyRef = useRef(false);
+  const [govtSpeedGymOpen, setGovtSpeedGymOpen] = useState(false);
+  const [govtSpeedGymBest, setGovtSpeedGymBest] = useState<GovtSpeedGymBest>(() => {
+    try {
+      const raw = localStorage.getItem('gurugyan_govt_speed_v1');
+      return raw
+        ? (JSON.parse(raw) as GovtSpeedGymBest)
+        : { bestQpm: 0, bestStreak: 0, totalSolved: 0 };
+    } catch {
+      return { bestQpm: 0, bestStreak: 0, totalSolved: 0 };
+    }
+  });
+  const [govtLeaderboard, setGovtLeaderboard] = useState<GovtLeaderboardEntry[]>([]);
+  const [govtLeaderboardLoading, setGovtLeaderboardLoading] = useState(false);
+  const [homeViewMode, setHomeViewMode] = useState<'board' | 'classroom'>('board');
+  const [govtInitialTab, setGovtInitialTab] = useState<GovtPrepTab>('teach');
 
   const vivaSessionRef = useRef<VivaSessionState | null>(null);
   const submitVivaAnswerRef = useRef<(answer: string) => void>(() => {});
@@ -922,6 +995,44 @@ export default function App() {
       // ignore
     }
   }, [gkStats]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('gurugyan_govt_mocks_v1', JSON.stringify(govtMockHistory));
+    } catch {
+      // ignore
+    }
+  }, [govtMockHistory]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('gurugyan_govt_mistakes_v1', JSON.stringify(govtMistakeBook));
+    } catch {
+      // ignore
+    }
+  }, [govtMistakeBook]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('gurugyan_govt_plan_v1', JSON.stringify(govtExamPlan));
+    } catch {
+      // ignore
+    }
+    if (!user || !govtPlanDirtyRef.current) return;
+    const timer = window.setTimeout(() => {
+      govtPlanDirtyRef.current = false;
+      void saveGovtExamPlanToCloud(user.uid, govtExamPlan).catch(() => {});
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [govtExamPlan, user]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('gurugyan_govt_speed_v1', JSON.stringify(govtSpeedGymBest));
+    } catch {
+      // ignore
+    }
+  }, [govtSpeedGymBest]);
 
   const activeSyllabusContext = useMemo<ActiveSyllabusContext | undefined>(() => {
     if (boardSyllabusOverride) return boardSyllabusOverride;
@@ -1134,6 +1245,28 @@ export default function App() {
                     .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
                     .slice(0, 30);
                 });
+              }
+            })
+            .catch(() => {});
+          void fetchGovtExamMocksFromCloud(firebaseUser.uid)
+            .then((cloudMocks) => {
+              if (cloudMocks.length > 0) {
+                setGovtMockHistory((localPrev) => {
+                  const map = new Map<string, GovtMockHistoryItem>();
+                  for (const item of localPrev) map.set(item.id, item);
+                  for (const item of cloudMocks) map.set(item.id, item);
+                  return Array.from(map.values())
+                    .sort((a, b) => b.completedAtMs - a.completedAtMs)
+                    .slice(0, 30);
+                });
+              }
+            })
+            .catch(() => {});
+          void fetchGovtExamPlanFromCloud(firebaseUser.uid)
+            .then((cloudPlan) => {
+              if (cloudPlan) {
+                govtPlanDirtyRef.current = false;
+                setGovtExamPlan(cloudPlan);
               }
             })
             .catch(() => {});
@@ -1649,6 +1782,7 @@ export default function App() {
     async (rawQuestion: string, fromVoice = false) => {
       const cleanQ = rawQuestion.trim();
       if (!cleanQ || isThinking) return;
+      setHomeViewMode('classroom');
 
       // If Professor Nova just paused after a homework question to check understanding, handle quick natural replies directly!
       const hwSeqNow = activeHomeworkSeqRef.current;
@@ -3778,6 +3912,311 @@ export default function App() {
     [gradeLevel, language]
   );
 
+  // ============================================================================
+  // Government Exam Prep Hub Handlers (Flexible Modes + Timed Negative-Marking Mock)
+  // ============================================================================
+
+  const handleTeachGovtTopic = useCallback(
+    (params: {
+      examName: string;
+      subjectLabel: string;
+      topic: string;
+      mode: 'tricks' | 'pyq' | 'concept';
+    }) => {
+      setActiveDrawer(null);
+      setCameraPreset('classroom');
+      const isHi = language === 'Hindi';
+      const prompt =
+        params.mode === 'tricks'
+          ? isHi
+            ? `${params.examName} (${params.subjectLabel}) परीक्षा के लिए "${params.topic}" को ब्लैकबोर्ड पर सबसे तेज़ शॉर्टकट ट्रिक्स (shortcut tricks), फॉर्मूला शॉर्टकट और 2 उदाहरणों के साथ आसान हिंदी में समझाइए।`
+            : `Teach "${params.topic}" for ${params.examName} (${params.subjectLabel}) on the chalk blackboard focusing on the fastest exam shortcut tricks, formulas, and 2 quick solved examples.`
+          : params.mode === 'pyq'
+          ? isHi
+            ? `${params.examName} (${params.subjectLabel}) के पिछले वर्षों के पैटर्न (PYQ) के आधार पर "${params.topic}" से एक-एक करके प्रश्न पूछिए। अभी प्रश्न 1 ब्लैकबोर्ड पर लिखिए और मेरे जवाब का इंतज़ार कीजिए।`
+            : `Start a PYQ-style practice drill for ${params.examName} (${params.subjectLabel}) on "${params.topic}". Write Question 1 with 4 options on the blackboard and wait for my answer.`
+          : isHi
+          ? `${params.examName} (${params.subjectLabel}) की तैयारी के लिए "${params.topic}" को बिल्कुल बेसिक (zero level) से स्टेप-बाय-स्टेप ब्लैकबोर्ड पर समझाइए।`
+          : `Teach "${params.topic}" for ${params.examName} (${params.subjectLabel}) strictly from basics step-by-step on the chalk blackboard with a clear example.`;
+      void askProfessorNova(prompt, false);
+    },
+    [askProfessorNova, language]
+  );
+
+  const handleStartGovtMock = useCallback((payload: StartGovtMockPayload) => {
+    setActiveDrawer(null);
+    setGovtMockConfig(payload);
+    setGovtMockOpen(true);
+  }, []);
+
+  const bumpGovtStreak = useCallback((prev: GovtExamPlan): { streakCount: number; lastActiveDate: string } => {
+    const today = getLocalIsoDate();
+    if (prev.lastActiveDate === today && prev.streakCount > 0) {
+      return { streakCount: prev.streakCount, lastActiveDate: today };
+    }
+    const yesterdayObj = new Date();
+    yesterdayObj.setDate(yesterdayObj.getDate() - 1);
+    const yesterday = getLocalIsoDate(yesterdayObj);
+    const nextStreak = prev.lastActiveDate === yesterday ? prev.streakCount + 1 : 1;
+    return { streakCount: nextStreak, lastActiveDate: today };
+  }, []);
+
+  const handleUpdateGovtExamPlan = useCallback(
+    (updater: (prev: GovtExamPlan) => GovtExamPlan) => {
+      govtPlanDirtyRef.current = true;
+      setGovtExamPlan((prev) => updater(prev));
+    },
+    []
+  );
+
+  const handleToggleGovtDailyTask = useCallback(
+    (taskId: string) => {
+      govtPlanDirtyRef.current = true;
+      setGovtExamPlan((prev) => {
+        const nextTasks = prev.tasks.map((t) =>
+          t.id === taskId ? { ...t, done: !t.done } : t
+        );
+        const becameDone = nextTasks.some((t) => t.id === taskId && t.done);
+        const streakPatch = becameDone ? bumpGovtStreak(prev) : {};
+        return {
+          ...prev,
+          ...streakPatch,
+          tasks: nextTasks,
+          updatedAtMs: Date.now(),
+        };
+      });
+    },
+    [bumpGovtStreak]
+  );
+
+  const handleAddGovtDailyTask = useCallback((title: string, subjectTag: string) => {
+    govtPlanDirtyRef.current = true;
+    setGovtExamPlan((prev) => ({
+      ...prev,
+      tasks: [
+        ...prev.tasks.slice(0, 11),
+        {
+          id: `t_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+          title: title.slice(0, 120),
+          subjectTag: subjectTag.slice(0, 40),
+          done: false,
+        },
+      ],
+      updatedAtMs: Date.now(),
+    }));
+  }, []);
+
+  const handleDeleteGovtDailyTask = useCallback((taskId: string) => {
+    govtPlanDirtyRef.current = true;
+    setGovtExamPlan((prev) => ({
+      ...prev,
+      tasks: prev.tasks.filter((t) => t.id !== taskId),
+      updatedAtMs: Date.now(),
+    }));
+  }, []);
+
+  const handleResetGovtDefaultTasks = useCallback(
+    (examShortName: string) => {
+      govtPlanDirtyRef.current = true;
+      setGovtExamPlan((prev) => ({
+        ...prev,
+        tasks: createDefaultGovtDailyTasks(examShortName, language === 'Hindi'),
+        updatedAtMs: Date.now(),
+      }));
+    },
+    [language]
+  );
+
+  const handleSaveGovtMistake = useCallback((item: GovtMistakeItem) => {
+    setGovtMistakeBook((prev) => {
+      const exists = prev.some((m) => m.question.trim() === item.question.trim());
+      if (exists) return prev;
+      return [item, ...prev.slice(0, 39)];
+    });
+  }, []);
+
+  const handleToggleGovtMistakeMastered = useCallback((mistakeId: string) => {
+    setGovtMistakeBook((prev) =>
+      prev.map((m) => (m.id === mistakeId ? { ...m, mastered: !m.mastered } : m))
+    );
+  }, []);
+
+  const handleDeleteGovtMistake = useCallback((mistakeId: string) => {
+    setGovtMistakeBook((prev) => prev.filter((m) => m.id !== mistakeId));
+  }, []);
+
+  const handleAskGovtMistakeOnBoard = useCallback(
+    (mistake: GovtMistakeItem) => {
+      setActiveDrawer(null);
+      setCameraPreset('classroom');
+      const isHi = language === 'Hindi';
+      const prompt = isHi
+        ? `${mistake.examName} (${mistake.subjectTag}) के इस सवाल को शॉर्टकट ट्रिक के साथ ब्लैकबोर्ड पर दोबारा समझाइए: "${mistake.question}" (सही उत्तर: ${mistake.choices[mistake.correctIndex]})`
+        : `Re-teach this ${mistake.examName} (${mistake.subjectTag}) question on the blackboard with a clear shortcut trick: "${mistake.question}" (Correct answer: ${mistake.choices[mistake.correctIndex]})`;
+      void askProfessorNova(prompt, false);
+    },
+    [askProfessorNova, language]
+  );
+
+  const handleDeleteGovtMockHistory = useCallback(
+    (mockId: string) => {
+      setGovtMockHistory((prev) => prev.filter((item) => item.id !== mockId));
+      if (user) {
+        void deleteGovtExamMockFromCloud(mockId).catch(() => {});
+      }
+    },
+    [user]
+  );
+
+  const handleRefreshGovtLeaderboard = useCallback(
+    (examFilter: string) => {
+      if (!user) return;
+      setGovtLeaderboardLoading(true);
+      void fetchGovtLeaderboard(examFilter)
+        .then((rows) => setGovtLeaderboard(rows))
+        .catch(() => setGovtLeaderboard([]))
+        .finally(() => setGovtLeaderboardLoading(false));
+    },
+    [user]
+  );
+
+  const handleGovtMockComplete = useCallback(
+    (
+      result: GovtMockHistoryItem,
+      wrongTopics: string[],
+      wrongQuestions: GovtMistakeItem[]
+    ) => {
+      const nextHistory = [result, ...govtMockHistory.slice(0, 29)];
+      setGovtMockHistory(nextHistory);
+      const streakPatch = bumpGovtStreak(govtExamPlan);
+      if (user) {
+        void saveGovtExamMockToCloud(user.uid, result).catch(() => {});
+        const preset = GOVT_EXAM_PRESETS.find((p) => p.id === govtExamPlan.targetExamId);
+        const examShortName =
+          govtExamPlan.targetExamId === 'custom'
+            ? govtExamPlan.customExamName.trim().slice(0, 24) || 'Custom'
+            : preset?.shortName || 'SSC';
+        const bestMock = nextHistory.reduce(
+          (best, item) => (item.accuracyPct >= best.accuracyPct ? item : best),
+          result
+        );
+        void publishGovtLeaderboardEntry(user.uid, {
+          displayName: displayName || user.displayName || 'Aspirant',
+          examShortName,
+          bestAccuracyPct: bestMock.accuracyPct,
+          totalMocks: nextHistory.length,
+          streakCount: streakPatch.streakCount,
+          bestNetScore: bestMock.netScore,
+          bestMaxScore: bestMock.maxScore,
+        }).catch(() => {});
+      }
+      govtPlanDirtyRef.current = true;
+      setGovtExamPlan((prev) => ({
+        ...prev,
+        ...streakPatch,
+        updatedAtMs: Date.now(),
+      }));
+      if (wrongQuestions.length > 0) {
+        setGovtMistakeBook((prev) => {
+          const seen = new Set(prev.map((m) => m.question.trim()));
+          const fresh = wrongQuestions.filter((q) => !seen.has(q.question.trim()));
+          return [...fresh, ...prev].slice(0, 40);
+        });
+      }
+      if (result.accuracyPct >= 80) {
+        const isHi = language === 'Hindi';
+        setCelebrationEvent({
+          id: Date.now(),
+          streak: Math.max(3, result.correct),
+          title: isHi ? `${result.examName} मॉक टेस्ट शानदार!` : `${result.examName} Mock Mastered!`,
+          subtitle: `${result.netScore}/${result.maxScore} · ${result.accuracyPct}% ${isHi ? 'सटीकता' : 'Accuracy'}`,
+          soundLabel: isHi ? 'उत्सव साउंड' : 'Fanfare SFX',
+          variant: 'victory',
+        });
+      }
+      wrongTopics.slice(0, 3).forEach((tag) => {
+        recordWeakTopic({
+          topic: `${tag} (${result.examName})`,
+          subject: result.subjectLabel,
+          source: 'quiz',
+          score: result.accuracyPct,
+          reason: `Missed during ${result.examName} timed mock (${result.correct}✓ / ${result.wrong}✗).`,
+        });
+      });
+    },
+    [bumpGovtStreak, displayName, govtExamPlan, govtMockHistory, language, recordWeakTopic, user]
+  );
+
+  const handleStartGovtDailyPlan = useCallback(
+    (params: {
+      examName: string;
+      dailyHours: string;
+      targetWeeks: string;
+      weakSubject?: string;
+    }) => {
+      setActiveDrawer(null);
+      setCameraPreset('classroom');
+      const isHi = language === 'Hindi';
+      const weakNote = params.weakSubject
+        ? isHi
+          ? ` मेरा कमज़ोर विषय "${params.weakSubject}" है, इसे अतिरिक्त समय दीजिए।`
+          : ` Give extra focus to my weakest area: "${params.weakSubject}".`
+        : '';
+      const prompt = isHi
+        ? `${params.examName} परीक्षा के लिए मेरे पास रोज़ ${params.dailyHours} हैं और परीक्षा ${params.targetWeeks} में है।${weakNote} ब्लैकबोर्ड पर एक स्पष्ट दैनिक टाइमटेबल (daily study plan) और साप्ताहिक रिवीज़न व मॉक टेस्ट रणनीति बनाइए।`
+        : `Build a clean, realistic daily study timetable on the blackboard for ${params.examName}. I can study ${params.dailyHours} per day and my target exam is in ${params.targetWeeks}.${weakNote} Include revision and mock test slots.`;
+      void askProfessorNova(prompt, false);
+    },
+    [askProfessorNova, language]
+  );
+
+  const handleStartGovtInterview = useCallback(
+    (params: { examName: string; topic: string }) => {
+      void handleStartViva({
+        topic: params.topic,
+        subject: `${params.examName} Interview`,
+      });
+    },
+    [handleStartViva]
+  );
+
+  const handleGenerateGovtCheatSheet = useCallback(
+    (params: { examName: string; subjectLabel: string; topic: string }) => {
+      void handleGenerateStudySheet({
+        topic: params.topic,
+        subject: `${params.examName} · ${params.subjectLabel}`,
+      });
+    },
+    [handleGenerateStudySheet]
+  );
+
+  const handleTeachCurrentAffairsItem = useCallback(
+    (params: { examName: string; headline: string; summary: string; examTip: string }) => {
+      setActiveDrawer(null);
+      setCameraPreset('classroom');
+      const isHi = language === 'Hindi';
+      const prompt = isHi
+        ? `${params.examName} Current Affairs के लिए इस खबर को ब्लैकबोर्ड पर मुख्य बिंदुओं और जुड़े Static GK के साथ समझाइए: "${params.headline}". विवरण: ${params.summary}. Exam Tip: ${params.examTip}`
+        : `Explain this ${params.examName} Current Affairs update on the blackboard with key facts and linked static GK: "${params.headline}". Summary: ${params.summary}. Exam Tip: ${params.examTip}`;
+      void askProfessorNova(prompt, false);
+    },
+    [askProfessorNova, language]
+  );
+
+  const handleQuizCurrentAffairs = useCallback(
+    (params: { examName: string; capsuleSummary: string }) => {
+      setActiveDrawer(null);
+      setCameraPreset('classroom');
+      void handleStartTutorQuiz({
+        topic: `Current Affairs (${params.examName}): ${params.capsuleSummary.slice(0, 90)}`,
+        subject: 'Current Affairs',
+        source: 'gk',
+        count: 5,
+      });
+    },
+    [handleStartTutorQuiz]
+  );
+
   const handleTeachGkTopic = useCallback(
     (card: GkTopicCard) => {
       setActiveDrawer(null);
@@ -3823,8 +4262,19 @@ export default function App() {
   const activeQuiz = roomState?.activeQuiz || null;
   const myQuizVote = activeQuiz ? activeQuiz.votes[clientId] : undefined;
 
+  const showIntroBoard =
+    homeViewMode === 'board' &&
+    !liveTeacher.isLive &&
+    !handsFreeFaceToFace &&
+    !activeHomeworkSeq &&
+    !quizSession &&
+    !vivaSession &&
+    !leftSidebarOpen &&
+    !rightSidebarOpen &&
+    activeDrawer === null;
+
   return (
-    <div className="relative h-dvh w-full max-w-full overflow-hidden bg-[#182723] select-none">
+    <div className="relative h-dvh w-full max-w-full overflow-hidden bg-[#0e1f1b] select-none">
       {/* 1. Lazy-Loaded Full-Viewport 3D Sunlit Architectural Studio & Living Professor Nova */}
       <Suspense
         fallback={
@@ -3854,11 +4304,157 @@ export default function App() {
           activeSubject={autonomousSession.subject || sessionMemory.subject || undefined}
           audioAmplitudeRef={audioAmplitudeRef}
           sceneHandleRef={sceneHandleRef}
+          splitBoardActive={showIntroBoard}
           initialLanguage={language}
           onInspect3DObject={handleInspect3DObject}
           onBoardStateChange={setLiveBoardData}
         />
       </Suspense>
+
+      {/* 1B. Instant-Load Unified Intro Smart Board beside Live 3D Professor Nova */}
+      {showIntroBoard && (
+        <UnifiedIntroBoard
+          studentName={studentRegistration?.studentName || displayName}
+          gradeLevel={gradeLevel}
+          language={language}
+          govtExamPlan={govtExamPlan}
+          govtMockHistory={govtMockHistory}
+          govtSpeedGymBest={govtSpeedGymBest}
+          activeSyllabusContext={activeSyllabusContext}
+          homeworkHistoryCount={homeworkHistory.length}
+          gkStats={gkStats}
+          stats={stats}
+          weakTopics={weakTopics}
+          busyAction={tutorBusyAction}
+          introHasStartedSpeaking={introHasStartedSpeaking}
+          autoplayNeedsTap={autoplayNeedsTap}
+          isSpeaking={isSpeaking}
+          voiceMuted={voiceMuted}
+          subtitleText={subtitleText}
+          isRecording={isRecording}
+          isTranscribing={isTranscribing}
+          liveTranscript={liveTranscript}
+          hasStudentId={Boolean(studentRegistration)}
+          onEnterFullClass={() => {
+            setHomeViewMode('classroom');
+            setCameraPreset('classroom');
+          }}
+          onAskQuestion={(text) => {
+            setHomeViewMode('classroom');
+            setCameraPreset('classroom');
+            void askProfessorNova(text, false);
+          }}
+          onToggleBoardMic={() => {
+            teacherVoiceEngine.unlockAudioSync();
+            if (voiceMuted) setVoiceMuted(false);
+            if (isRecording) {
+              stopRecording();
+            } else if (!isTranscribing && !isThinking) {
+              void startRecording();
+            }
+          }}
+          onToggleFaceToFace={() => {
+            setHomeViewMode('classroom');
+            handleToggleFaceToFace();
+          }}
+          onStartIntroVoice={() => {
+            teacherVoiceEngine.unlockAudioSync();
+            setAutoplayNeedsTap(false);
+            void playOpeningWelcome(undefined, true);
+          }}
+          onSkipIntroVoice={() => {
+            teacherVoiceEngine.stop();
+            setAutoplayNeedsTap(false);
+            setVoiceMuted(true);
+            setIntroHasStartedSpeaking(true);
+          }}
+          onToggleMute={() => setVoiceMuted((prev) => !prev)}
+          onReplayWelcome={() => {
+            teacherVoiceEngine.unlockAudioSync();
+            setAutoplayNeedsTap(false);
+            void playOpeningWelcome(undefined, true);
+          }}
+          onLanguageChange={handleLanguageSwitch}
+          onGradeChange={(nextGrade) => {
+            setGradeLevel(nextGrade);
+            setAutonomousSession((prev) => ({ ...prev, gradeLevel: nextGrade }));
+            if (user) {
+              void updateStudentPreferences(user.uid, {
+                displayName,
+                gradeLevel: nextGrade,
+                preferredLanguage: language,
+              });
+            }
+          }}
+          onTargetExamChange={(examId) => {
+            const preset = GOVT_EXAM_PRESETS.find((p) => p.id === examId);
+            handleUpdateGovtExamPlan((prev) => ({
+              ...prev,
+              targetExamId: examId,
+              tasks: preset
+                ? createDefaultGovtDailyTasks(preset.shortName, language === 'Hindi')
+                : prev.tasks,
+            }));
+          }}
+          onToggleDailyTask={handleToggleGovtDailyTask}
+          onOpenGovtExams={(tab = 'teach') => {
+            setGovtInitialTab(tab);
+            setActiveDrawer('govt_exams');
+          }}
+          onStartDailyMock={() => {
+            const preset = GOVT_EXAM_PRESETS.find((p) => p.id === govtExamPlan.targetExamId);
+            const examName =
+              govtExamPlan.targetExamId === 'custom'
+                ? govtExamPlan.customExamName.trim() || 'Govt Exam'
+                : preset?.shortName || 'SSC';
+            const questionCount = 10;
+            handleStartGovtMock({
+              examId: preset?.id || govtExamPlan.targetExamId || 'ssc',
+              examName,
+              subjectLabel: 'Mixed Full Test',
+              topic: `${examName} Mixed Practice Set`,
+              questionCount,
+              difficulty: 'medium',
+              marksPerCorrect: preset?.marksPerCorrect ?? 2,
+              negativeMark: preset?.negativeMark ?? 0.5,
+              durationSec: questionCount * (preset?.defaultSecPerQuestion ?? 60),
+            });
+          }}
+          onOpenSpeedGym={() => setGovtSpeedGymOpen(true)}
+          onOpenSyllabus={() => setActiveDrawer('syllabus')}
+          onOpenGkHub={() => setActiveDrawer('gk')}
+          onOpenHomeworkUpload={() => setUploadHomeworkOpen(true)}
+          onOpenHomeworkHistory={() => setHomeworkHistoryOpen(true)}
+          onGenerateNotes={() =>
+            void handleGenerateStudySheet({
+              topic:
+                activeSyllabusContext?.chapterTitle ||
+                autonomousSession.topic ||
+                sessionMemory.currentTopic ||
+                'General Knowledge Essentials',
+              subject:
+                activeSyllabusContext?.subject ||
+                autonomousSession.subject ||
+                sessionMemory.subject ||
+                'General Studies',
+              subtopics: activeSyllabusContext?.subtopics,
+            })
+          }
+          onOpen3DModels={() => {
+            setHomeViewMode('classroom');
+            setCameraPreset('classroom');
+            handleInspect3DObject('globe');
+          }}
+          onOpenHdBoard={openHdBlackboard}
+          onOpenStudentId={() => setStudentIdModalOpen(true)}
+          onOpenAdmin={() => setAdminModalOpen(true)}
+          onReviseWeakTopic={(wt) => {
+            setHomeViewMode('classroom');
+            setCameraPreset('classroom');
+            handleReviseWeakTopic(wt);
+          }}
+        />
+      )}
 
       {/* Optional Floating Student Self-View / Notebook Camera during Face-to-Face Live Session */}
       {liveTeacher.isLive && liveTeacher.cameraEnabled && liveTeacher.cameraStream && (
@@ -3879,153 +4475,243 @@ export default function App() {
         />
       )}
 
-      {/* 2. Minimal Unobtrusive Top Header (Left Sidebar Toggle · GURUGYAN AI · HD Board + Right Sidebar Toggle) */}
-      <header className="pointer-events-none fixed top-0 right-0 left-0 z-30 border-b border-[#2b443d]/85 bg-[#10211c]/95 pt-[env(safe-area-inset-top)]">
-        <div className="flex h-[52px] items-center justify-between gap-2 px-3 sm:px-4">
-          {/* Left Collapsible Sidebar Toggle */}
-          <button
-            type="button"
-            onClick={() => {
-              setLeftSidebarOpen((prev) => !prev);
-              setRightSidebarOpen(false);
-            }}
-            aria-expanded={leftSidebarOpen}
-            aria-label="Toggle Study Navigation Sidebar"
-            className={`pointer-events-auto flex h-9 min-w-[40px] items-center gap-2 rounded-lg border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-              leftSidebarOpen
-                ? 'border-amber-400 bg-amber-500/20 text-amber-100'
-                : 'border-[#2f4b43] bg-[#182e28] text-stone-100 hover:border-amber-400/80 hover:text-white'
-            }`}
-          >
-            <PanelLeft className="h-4 w-4" />
-            <span className="hidden sm:inline">
-              {language === 'Hindi' ? 'विषय व नोट्स' : 'Study'}
-            </span>
-          </button>
-
-          {/* Center Brand & Subtle Active Session Line */}
-          <div className="pointer-events-auto flex min-w-0 items-center gap-2.5">
+      {/* 2. Top Header: Clean 3-Zone Editorial Contract on Smart Board, Full Utility Bar in Classroom */}
+      {showIntroBoard ? (
+        <header className="fixed top-0 right-0 left-0 z-30 border-b border-[#27433b]/90 bg-[#0d1d19]/97 pt-[env(safe-area-inset-top)]">
+          <div className="flex h-[52px] items-center justify-between gap-6 px-4 sm:px-6">
+            {/* Zone 1: Single-line Wordmark */}
             <button
               type="button"
               onClick={() => {
-                setCameraPreset('classroom');
                 setActiveDrawer(null);
                 setLeftSidebarOpen(false);
                 setRightSidebarOpen(false);
+                setHomeViewMode('board');
               }}
-              className="flex flex-col items-center text-center leading-tight"
+              className="font-display text-base font-bold tracking-tight text-stone-50 whitespace-nowrap shrink-0 transition-colors hover:text-amber-300"
             >
-              <span className="font-display text-xs font-bold tracking-tight text-white whitespace-nowrap sm:text-sm">
-                GURUGYAN AI
-              </span>
-              <span className="text-[8px] font-semibold tracking-[0.12em] text-amber-300/90 uppercase whitespace-nowrap sm:text-[9px]">
-                SMART BANO, SEEKHTE RAHO!
-              </span>
-            </button>
-            {autonomousSession.mode !== 'idle' && autonomousSession.totalQuestions > 0 && (
-              <span className="hidden truncate text-xs font-medium text-amber-300 md:inline">
-                · {autonomousSession.subject} · Q{autonomousSession.currentQuestionNumber}/
-                {autonomousSession.totalQuestions} · Score {autonomousSession.score}
-              </span>
-            )}
-          </div>
-
-          {/* Right Controls: Student ID + Admin + Face-to-Face + HD Board + Right Sidebar Toggle */}
-          <div className="pointer-events-auto flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setStudentIdModalOpen(true)}
-              aria-label="Open Student ID Registration"
-              className={`flex h-9 items-center gap-1.5 rounded-lg border px-2 text-xs font-semibold transition-colors whitespace-nowrap sm:px-2.5 ${
-                studentRegistration
-                  ? 'border-amber-400/70 bg-amber-500/20 text-amber-100 hover:bg-amber-500/30'
-                  : 'border-amber-500/45 bg-[#182e28] text-amber-200 hover:border-amber-400 hover:text-white'
-              }`}
-            >
-              <IdCard className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">
-                {studentRegistration
-                  ? `ID: ${studentRegistration.studentName.split(' ')[0].slice(0, 10)}`
-                  : language === 'Hindi'
-                  ? 'Student ID'
-                  : 'Student ID'}
-              </span>
+              GURUGYAN AI
             </button>
 
-            <button
-              type="button"
-              onClick={() => setAdminModalOpen(true)}
-              aria-label="Open Admin Portal"
-              className="flex h-9 items-center gap-1.5 rounded-lg border border-[#2f4b43] bg-[#182e28] px-2 text-xs font-semibold text-stone-100 transition-colors hover:border-amber-400 hover:text-amber-200 whitespace-nowrap sm:px-2.5"
+            {/* Zone 2: Clean Single-Line Text Navigation */}
+            <nav
+              aria-label="Primary sections"
+              className="hidden items-center gap-6 text-sm font-medium text-[#b9c8c2] md:flex"
             >
-              <ShieldCheck className="h-3.5 w-3.5 text-amber-400" />
-              <span className="hidden lg:inline">Admin</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setHomeViewMode('board')}
+                className="text-amber-300 underline decoration-amber-400/70 underline-offset-4 whitespace-nowrap shrink-0"
+              >
+                {language === 'Hindi' ? 'बोर्ड' : 'Board'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveDrawer('syllabus')}
+                className="transition-colors hover:text-stone-50 whitespace-nowrap shrink-0"
+              >
+                {language === 'Hindi' ? 'सिलेबस' : 'Syllabus'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setGovtInitialTab('teach');
+                  setActiveDrawer('govt_exams');
+                }}
+                className="transition-colors hover:text-stone-50 whitespace-nowrap shrink-0"
+              >
+                {language === 'Hindi' ? 'सरकारी परीक्षा' : 'Govt Exams'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveDrawer('gk')}
+                className="transition-colors hover:text-stone-50 whitespace-nowrap shrink-0"
+              >
+                GK
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveDrawer('history')}
+                className="transition-colors hover:text-stone-50 whitespace-nowrap shrink-0"
+              >
+                {language === 'Hindi' ? 'इतिहास' : 'History'}
+              </button>
+            </nav>
 
-            <button
-              type="button"
-              onClick={handleToggleFaceToFace}
-              aria-label={
-                liveTeacher.isLive || handsFreeFaceToFace
-                  ? 'End Face-to-Face Talk'
-                  : 'Start Face-to-Face Human Talk with Professor Nova'
-              }
-              className={`flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                liveTeacher.isLive || handsFreeFaceToFace
-                  ? 'border-rose-500 bg-rose-600 text-white hover:bg-rose-500'
-                  : 'border-amber-400/60 bg-amber-500/20 text-amber-100 hover:border-amber-300 hover:bg-amber-500/30'
-              }`}
-            >
-              {liveTeacher.isLive || handsFreeFaceToFace ? (
-                <PhoneOff className="h-3.5 w-3.5" />
-              ) : (
-                <Video className="h-3.5 w-3.5" />
-              )}
-              <span className="hidden md:inline">
-                {liveTeacher.isLive || handsFreeFaceToFace
-                  ? language === 'Hindi'
-                    ? 'कॉल बंद'
-                    : 'End Call'
-                  : language === 'Hindi'
-                  ? 'आमने-सामने'
-                  : 'Face-to-Face'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={openHdBlackboard}
-              aria-label="Open Fullscreen HD Blackboard"
-              className="flex h-9 items-center gap-1.5 rounded-lg border border-emerald-400/50 bg-emerald-900/55 px-2.5 text-xs font-semibold text-emerald-100 transition-colors hover:border-emerald-300 hover:text-white whitespace-nowrap"
-            >
-              <Maximize2 className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">
-                {language === 'Hindi' ? 'HD बोर्ड' : 'HD Board'}
-              </span>
-            </button>
-
+            {/* Zone 3: Single Primary Action */}
             <button
               type="button"
               onClick={() => {
-                setRightSidebarOpen((prev) => !prev);
-                setLeftSidebarOpen(false);
+                setHomeViewMode('classroom');
+                setCameraPreset('classroom');
               }}
-              aria-expanded={rightSidebarOpen}
-              aria-label="Toggle Tools & Progress Sidebar"
-              className={`flex h-9 min-w-[40px] items-center gap-2 rounded-lg border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                rightSidebarOpen
-                  ? 'border-amber-400 bg-amber-500/20 text-amber-100'
-                  : 'border-[#2f4b43] bg-[#182e28] text-stone-100 hover:border-amber-400 hover:text-white'
-              }`}
+              className="inline-flex h-9 shrink-0 items-center justify-center rounded-lg bg-amber-400 px-4 text-xs font-semibold text-stone-950 transition-colors duration-150 hover:bg-amber-300 whitespace-nowrap"
             >
-              <span className="hidden sm:inline">
-                {language === 'Hindi' ? 'क्विज़ व सेटिंग्स' : 'Tools'}
-              </span>
-              <PanelRight className="h-4 w-4" />
+              {language === 'Hindi' ? 'पूरा क्लास' : 'Full Class'}
             </button>
           </div>
-        </div>
-      </header>
+        </header>
+      ) : (
+        <header className="pointer-events-none fixed top-0 right-0 left-0 z-30 border-b border-[#2b443d]/85 bg-[#10211c]/95 pt-[env(safe-area-inset-top)]">
+          <div className="flex h-[52px] items-center justify-between gap-2 px-3 sm:px-4">
+            {/* Left Collapsible Sidebar Toggle + Return to Smart Board */}
+            <div className="pointer-events-auto flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setLeftSidebarOpen((prev) => !prev);
+                  setRightSidebarOpen(false);
+                }}
+                aria-expanded={leftSidebarOpen}
+                aria-label="Toggle Study Navigation Sidebar"
+                className={`flex h-9 min-w-[40px] items-center gap-2 rounded-lg border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  leftSidebarOpen
+                    ? 'border-amber-400 bg-amber-500/20 text-amber-100'
+                    : 'border-[#2f4b43] bg-[#182e28] text-stone-100 hover:border-amber-400/80 hover:text-white'
+                }`}
+              >
+                <PanelLeft className="h-4 w-4" />
+                <span className="hidden sm:inline">
+                  {language === 'Hindi' ? 'विषय व नोट्स' : 'Study'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveDrawer(null);
+                  setLeftSidebarOpen(false);
+                  setRightSidebarOpen(false);
+                  setHomeViewMode('board');
+                }}
+                aria-label="Return to Smart Board"
+                className="flex h-9 items-center gap-1.5 rounded-lg border border-amber-400/45 bg-[#182e28] px-2.5 text-xs font-semibold text-amber-200 transition-colors hover:border-amber-300 hover:text-white whitespace-nowrap"
+              >
+                <span>{language === 'Hindi' ? 'बोर्ड' : 'Smart Board'}</span>
+              </button>
+            </div>
+
+            {/* Center Brand & Subtle Active Session Line */}
+            <div className="pointer-events-auto flex min-w-0 items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setCameraPreset('classroom');
+                  setActiveDrawer(null);
+                  setLeftSidebarOpen(false);
+                  setRightSidebarOpen(false);
+                }}
+                className="flex flex-col items-center text-center leading-tight"
+              >
+                <span className="font-display text-xs font-bold tracking-tight text-white whitespace-nowrap sm:text-sm">
+                  GURUGYAN AI
+                </span>
+                <span className="hidden text-[9px] font-semibold tracking-[0.12em] text-amber-300/90 uppercase whitespace-nowrap sm:inline">
+                  SMART BANO, SEEKHTE RAHO!
+                </span>
+              </button>
+              {autonomousSession.mode !== 'idle' && autonomousSession.totalQuestions > 0 && (
+                <span className="hidden truncate text-xs font-medium text-amber-300 md:inline">
+                  · {autonomousSession.subject} · Q{autonomousSession.currentQuestionNumber}/
+                  {autonomousSession.totalQuestions} · Score {autonomousSession.score}
+                </span>
+              )}
+            </div>
+
+            {/* Right Controls: Student ID + Admin + Face-to-Face + HD Board + Right Sidebar Toggle */}
+            <div className="pointer-events-auto flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setStudentIdModalOpen(true)}
+                aria-label="Open Student ID Registration"
+                className={`flex h-9 items-center gap-1.5 rounded-lg border px-2 text-xs font-semibold transition-colors whitespace-nowrap sm:px-2.5 ${
+                  studentRegistration
+                    ? 'border-amber-400/70 bg-amber-500/20 text-amber-100 hover:bg-amber-500/30'
+                    : 'border-amber-500/45 bg-[#182e28] text-amber-200 hover:border-amber-400 hover:text-white'
+                }`}
+              >
+                <IdCard className="h-3.5 w-3.5" />
+                <span className="hidden lg:inline">
+                  {studentRegistration
+                    ? `ID: ${studentRegistration.studentName.split(' ')[0].slice(0, 10)}`
+                    : 'Student ID'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAdminModalOpen(true)}
+                aria-label="Open Admin Portal"
+                className="flex h-9 items-center gap-1.5 rounded-lg border border-[#2f4b43] bg-[#182e28] px-2 text-xs font-semibold text-stone-100 transition-colors hover:border-amber-400 hover:text-amber-200 whitespace-nowrap sm:px-2.5"
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-amber-400" />
+                <span className="hidden lg:inline">Admin</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleFaceToFace}
+                aria-label={
+                  liveTeacher.isLive || handsFreeFaceToFace
+                    ? 'End Face-to-Face Talk'
+                    : 'Start Face-to-Face Human Talk with Professor Nova'
+                }
+                className={`flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  liveTeacher.isLive || handsFreeFaceToFace
+                    ? 'border-rose-500 bg-rose-600 text-white hover:bg-rose-500'
+                    : 'border-amber-400/60 bg-amber-500/20 text-amber-100 hover:border-amber-300 hover:bg-amber-500/30'
+                }`}
+              >
+                {liveTeacher.isLive || handsFreeFaceToFace ? (
+                  <PhoneOff className="h-3.5 w-3.5" />
+                ) : (
+                  <Video className="h-3.5 w-3.5" />
+                )}
+                <span className="hidden md:inline">
+                  {liveTeacher.isLive || handsFreeFaceToFace
+                    ? language === 'Hindi'
+                      ? 'कॉल बंद'
+                      : 'End Call'
+                    : language === 'Hindi'
+                    ? 'आमने-सामने'
+                    : 'Face-to-Face'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={openHdBlackboard}
+                aria-label="Open Fullscreen HD Blackboard"
+                className="flex h-9 items-center gap-1.5 rounded-lg border border-emerald-400/50 bg-emerald-900/55 px-2.5 text-xs font-semibold text-emerald-100 transition-colors hover:border-emerald-300 hover:text-white whitespace-nowrap"
+              >
+                <Maximize2 className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">
+                  {language === 'Hindi' ? 'HD बोर्ड' : 'HD Board'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setRightSidebarOpen((prev) => !prev);
+                  setLeftSidebarOpen(false);
+                }}
+                aria-expanded={rightSidebarOpen}
+                aria-label="Toggle Tools & Progress Sidebar"
+                className={`flex h-9 min-w-[40px] items-center gap-2 rounded-lg border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  rightSidebarOpen
+                    ? 'border-amber-400 bg-amber-500/20 text-amber-100'
+                    : 'border-[#2f4b43] bg-[#182e28] text-stone-100 hover:border-amber-400 hover:text-white'
+                }`}
+              >
+                <span className="hidden sm:inline">
+                  {language === 'Hindi' ? 'क्विज़ व सेटिंग्स' : 'Tools'}
+                </span>
+                <PanelRight className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        </header>
+      )}
 
       {/* 3A. Collapsible Left Sidebar (Subjects, Syllabus, Homework, Notes, Study Materials, Learning History) */}
       <LeftClassroomSidebar
@@ -4057,6 +4743,7 @@ export default function App() {
           void askProfessorNova(topicPrompt, false);
         }}
         onOpenSyllabus={() => setActiveDrawer('syllabus')}
+        onOpenGovtExams={() => setActiveDrawer('govt_exams')}
         onOpenHomework={() => setUploadHomeworkOpen(true)}
         onOpenHomeworkHistory={() => setHomeworkHistoryOpen(true)}
         homeworkHistoryCount={homeworkHistory.length}
@@ -4322,6 +5009,34 @@ export default function App() {
           );
         }}
         tutorBusyAction={tutorBusyAction}
+        govtInitialTab={govtInitialTab}
+        govtMockHistory={govtMockHistory}
+        govtMistakeBook={govtMistakeBook}
+        govtExamPlan={govtExamPlan}
+        govtSpeedGymBest={govtSpeedGymBest}
+        govtLeaderboard={govtLeaderboard}
+        govtLeaderboardLoading={govtLeaderboardLoading}
+        onRefreshGovtLeaderboard={handleRefreshGovtLeaderboard}
+        onOpenGovtSpeedGym={() => {
+          setActiveDrawer(null);
+          setGovtSpeedGymOpen(true);
+        }}
+        onUpdateGovtExamPlan={handleUpdateGovtExamPlan}
+        onToggleGovtDailyTask={handleToggleGovtDailyTask}
+        onAddGovtDailyTask={handleAddGovtDailyTask}
+        onDeleteGovtDailyTask={handleDeleteGovtDailyTask}
+        onResetGovtDefaultTasks={handleResetGovtDefaultTasks}
+        onDeleteGovtMockHistory={handleDeleteGovtMockHistory}
+        onToggleGovtMistakeMastered={handleToggleGovtMistakeMastered}
+        onDeleteGovtMistake={handleDeleteGovtMistake}
+        onAskGovtMistakeOnBoard={handleAskGovtMistakeOnBoard}
+        onTeachGovtTopic={handleTeachGovtTopic}
+        onStartGovtMock={handleStartGovtMock}
+        onStartGovtDailyPlan={handleStartGovtDailyPlan}
+        onStartGovtInterview={handleStartGovtInterview}
+        onGenerateGovtCheatSheet={handleGenerateGovtCheatSheet}
+        onTeachCurrentAffairsItem={handleTeachCurrentAffairsItem}
+        onQuizCurrentAffairs={handleQuizCurrentAffairs}
       />
 
       {/* Always-mounted hidden inputs for 1-Tap Homework Photo/PDF Upload & Instant Mobile Rear Camera Snap */}
@@ -4402,7 +5117,7 @@ export default function App() {
           }}
           onEndCall={handleToggleFaceToFace}
         />
-      ) : (
+      ) : showIntroBoard ? null : (
         <div className="pointer-events-none fixed inset-x-0 bottom-0 z-20 mx-auto w-full max-w-[780px] px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-4 sm:pb-[max(0.75rem,env(safe-area-inset-bottom))]">
           <div className="pointer-events-auto space-y-1.5">
           {/* Dismissible Notice / Mic Error */}
@@ -5093,6 +5808,30 @@ export default function App() {
         gradeLevel={gradeLevel}
         studentName={displayName}
         onSequenceReady={(plan) => void handleHomeworkSequenceReady(plan)}
+      />
+
+      {/* 9B. Government Exam Pattern Timed Mock Test Modal */}
+      <GovtMockTestModal
+        open={govtMockOpen}
+        config={govtMockConfig}
+        language={language}
+        gradeLevel={gradeLevel}
+        onClose={() => setGovtMockOpen(false)}
+        onComplete={handleGovtMockComplete}
+        onSaveMistake={handleSaveGovtMistake}
+        onAskTeacherOnBoard={(prompt) => {
+          setCameraPreset('classroom');
+          void askProfessorNova(prompt, false);
+        }}
+      />
+
+      {/* 9C. Zero-Latency Speed-Math Mental Calculation Gym */}
+      <GovtSpeedGymModal
+        open={govtSpeedGymOpen}
+        language={language}
+        bestStats={govtSpeedGymBest}
+        onClose={() => setGovtSpeedGymOpen(false)}
+        onUpdateBest={setGovtSpeedGymBest}
       />
 
       {/* 10. Persistent Homework History Drawer (Student Completed + Tutor Guided + Replay Lesson) */}

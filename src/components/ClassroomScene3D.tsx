@@ -264,6 +264,7 @@ export interface ClassroomScene3DProps {
   activeSubject?: string;
   audioAmplitudeRef: React.MutableRefObject<number>;
   sceneHandleRef: React.MutableRefObject<ClassroomSceneHandle | null>;
+  splitBoardActive?: boolean;
   onInspect3DObject?: (objectId: Interactive3DObjectId) => void;
   onBoardStateChange?: (payload: BoardLivePayload) => void;
 }
@@ -283,6 +284,7 @@ export function ClassroomScene3D({
   activeSubject,
   audioAmplitudeRef,
   sceneHandleRef,
+  splitBoardActive = false,
   onInspect3DObject,
   onBoardStateChange,
 }: ClassroomScene3DProps) {
@@ -305,6 +307,7 @@ export function ClassroomScene3D({
   });
 
   const activePresetRef = useRef<CameraPreset>(cameraPreset);
+  const splitBoardActiveRef = useRef<boolean>(splitBoardActive);
   const transitionActiveRef = useRef<boolean>(false);
   const onPresetChangeRef = useRef(onCameraPresetChange);
   const onInspectRef = useRef(onInspect3DObject);
@@ -338,6 +341,11 @@ export function ClassroomScene3D({
     activePresetRef.current = cameraPreset;
     transitionActiveRef.current = true;
   }, [cameraPreset]);
+
+  useEffect(() => {
+    splitBoardActiveRef.current = splitBoardActive;
+    transitionActiveRef.current = true;
+  }, [splitBoardActive]);
 
   useEffect(() => {
     activeSubjectRef.current = activeSubject;
@@ -414,8 +422,53 @@ export function ClassroomScene3D({
       0.2,
       36
     );
-    const initialGoal = currentLayout.presets[activePresetRef.current];
+    const resolveActiveGoal = (layout: ResponsiveClassroomLayout): CameraGoal => {
+      if (splitBoardActiveRef.current) {
+        const [cx, , cz] = layout.chairPos;
+        if (layout.tier === 'desktop') {
+          return {
+            pos: new THREE.Vector3(cx + 0.22, 1.38, cz + 2.15),
+            target: new THREE.Vector3(cx, 1.06, cz),
+          };
+        }
+        return {
+          pos: new THREE.Vector3(cx + 0.08, 1.34, cz + 1.95),
+          target: new THREE.Vector3(cx, 1.18, cz),
+        };
+      }
+      return layout.presets[activePresetRef.current];
+    };
+
+    const getSplitViewOffset = (w: number, h: number): { x: number; y: number } => {
+      if (!splitBoardActiveRef.current) return { x: 0, y: 0 };
+      if (w >= 1024) {
+        // Smart board occupies left 63%; center teacher in right 37% pane (center at 81.5% width)
+        return { x: -w * 0.315, y: 0 };
+      }
+      // Mobile/tablet top live teacher strip center (~12.5% height)
+      return { x: 0, y: h * 0.34 };
+    };
+
+    const initOffset = getSplitViewOffset(initW, initH);
+    let currentOffsetX = initOffset.x;
+    let currentOffsetY = initOffset.y;
+    let viewOffsetApplied = false;
+    const applyCameraOffset = (w: number, h: number, ox: number, oy: number) => {
+      if (Math.abs(ox) < 0.5 && Math.abs(oy) < 0.5) {
+        if (viewOffsetApplied) {
+          camera.clearViewOffset();
+          camera.updateProjectionMatrix();
+          viewOffsetApplied = false;
+        }
+        return;
+      }
+      camera.setViewOffset(w, h, Math.round(ox), Math.round(oy), w, h);
+      viewOffsetApplied = true;
+    };
+
+    const initialGoal = resolveActiveGoal(currentLayout);
     camera.position.copy(initialGoal.pos);
+    applyCameraOffset(initW, initH, currentOffsetX, currentOffsetY);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.copy(initialGoal.target);
@@ -428,6 +481,8 @@ export function ClassroomScene3D({
     controls.minAzimuthAngle = -Math.PI * 0.34;
     controls.maxAzimuthAngle = Math.PI * 0.34;
     controls.enablePan = false;
+    controls.enableRotate = !splitBoardActiveRef.current;
+    controls.enableZoom = !splitBoardActiveRef.current;
 
     const handleControlStart = () => {
       transitionActiveRef.current = false;
@@ -533,7 +588,7 @@ export function ClassroomScene3D({
 
       controls.maxDistance = layout.maxDistance;
       if (snapCamera) {
-        const goal = layout.presets[activePresetRef.current];
+        const goal = resolveActiveGoal(layout);
         camera.position.copy(goal.pos);
         controls.target.copy(goal.target);
         controls.update();
@@ -682,7 +737,17 @@ export function ClassroomScene3D({
 
       camera.aspect = w / h;
       camera.fov = nextLayout.fov;
-      camera.updateProjectionMatrix();
+      const targetOff = getSplitViewOffset(w, h);
+      currentOffsetX = targetOff.x;
+      currentOffsetY = targetOff.y;
+      if (Math.abs(currentOffsetX) >= 0.5 || Math.abs(currentOffsetY) >= 0.5) {
+        camera.setViewOffset(w, h, Math.round(currentOffsetX), Math.round(currentOffsetY), w, h);
+        viewOffsetApplied = true;
+      } else {
+        camera.clearViewOffset();
+        viewOffsetApplied = false;
+        camera.updateProjectionMatrix();
+      }
 
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, getMaxDpr(w)));
       renderer.setSize(w, h);
@@ -735,8 +800,32 @@ export function ClassroomScene3D({
       controllerInputRef.current.boardTargetY = whiteboard.state.penNormalizedY;
       professor.update(delta, controllerInputRef.current);
 
+      controls.enableRotate = !splitBoardActiveRef.current;
+      controls.enableZoom = !splitBoardActiveRef.current;
+
+      if (container) {
+        const cw = Math.max(1, container.clientWidth);
+        const ch = Math.max(1, container.clientHeight);
+        const targetOff = getSplitViewOffset(cw, ch);
+        const nextOx = THREE.MathUtils.damp(currentOffsetX, targetOff.x, 6.2, delta);
+        const nextOy = THREE.MathUtils.damp(currentOffsetY, targetOff.y, 6.2, delta);
+        if (Math.abs(nextOx - currentOffsetX) > 0.35 || Math.abs(nextOy - currentOffsetY) > 0.35) {
+          currentOffsetX = nextOx;
+          currentOffsetY = nextOy;
+          applyCameraOffset(cw, ch, currentOffsetX, currentOffsetY);
+        } else if (
+          Math.abs(targetOff.x) < 0.5 &&
+          Math.abs(targetOff.y) < 0.5 &&
+          viewOffsetApplied
+        ) {
+          currentOffsetX = 0;
+          currentOffsetY = 0;
+          applyCameraOffset(cw, ch, 0, 0);
+        }
+      }
+
       if (transitionActiveRef.current) {
-        const goal = currentLayout.presets[activePresetRef.current];
+        const goal = resolveActiveGoal(currentLayout);
         const dampLambda = 5.5;
         camera.position.x = THREE.MathUtils.damp(camera.position.x, goal.pos.x, dampLambda, delta);
         camera.position.y = THREE.MathUtils.damp(camera.position.y, goal.pos.y, dampLambda, delta);

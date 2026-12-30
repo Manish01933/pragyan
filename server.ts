@@ -52,6 +52,8 @@ import {
 } from './src/server/geminiTeacher.ts';
 import {
   evaluateVivaAnswer,
+  generateCurrentAffairsCapsule,
+  generateGovtExamMockTest,
   generateStudySheet,
   generateTutorQuiz,
   generateVivaQuestion,
@@ -1406,6 +1408,72 @@ async function startServer() {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to generate quiz.';
       console.error('[api/tutor/quiz]', message);
+      res.status(502).json({ error: message });
+    }
+  });
+
+  app.post('/api/tutor/govt-mock', async (req, res) => {
+    try {
+      const body = req.body ?? {};
+      const examName =
+        typeof body.examName === 'string' && body.examName.trim()
+          ? body.examName.trim().slice(0, 80)
+          : 'SSC CGL / CHSL';
+      const subjectLabel =
+        typeof body.subjectLabel === 'string' && body.subjectLabel.trim()
+          ? body.subjectLabel.trim().slice(0, 80)
+          : 'Full Mix';
+      const topic =
+        typeof body.topic === 'string' && body.topic.trim()
+          ? body.topic.trim().slice(0, 140)
+          : `${examName} ${subjectLabel}`;
+      const count = typeof body.count === 'number' ? Math.max(5, Math.min(20, Math.round(body.count))) : 10;
+      const rawDiff = typeof body.difficulty === 'string' ? body.difficulty : 'mixed';
+      const difficulty =
+        rawDiff === 'easy' || rawDiff === 'medium' || rawDiff === 'hard' ? rawDiff : 'mixed';
+      const gradeLevel = validateGradeLevel(body.gradeLevel);
+      const language = validateLanguage(body.language);
+
+      const mock = await generateGovtExamMockTest({
+        examName,
+        subjectLabel,
+        topic,
+        count,
+        difficulty,
+        gradeLevel,
+        language,
+      });
+      res.json(mock);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to generate mock test.';
+      console.error('[api/tutor/govt-mock]', message);
+      res.status(502).json({ error: message });
+    }
+  });
+
+  app.post('/api/tutor/govt-current-affairs', async (req, res) => {
+    try {
+      const body = req.body ?? {};
+      const examName =
+        typeof body.examName === 'string' && body.examName.trim()
+          ? body.examName.trim().slice(0, 80)
+          : 'SSC / Banking / Railway';
+      const language = validateLanguage(body.language);
+      const focusCategory =
+        typeof body.focusCategory === 'string' && body.focusCategory.trim()
+          ? body.focusCategory.trim().slice(0, 32)
+          : 'All';
+
+      const capsule = await generateCurrentAffairsCapsule({
+        examName,
+        language,
+        focusCategory,
+      });
+      res.json(capsule);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Failed to load current affairs capsule.';
+      console.error('[api/tutor/govt-current-affairs]', message);
       res.status(502).json({ error: message });
     }
   });

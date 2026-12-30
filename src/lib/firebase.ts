@@ -39,6 +39,12 @@ import type {
   WeakTopicRecord,
 } from '../types/classroom';
 import { ADMIN_EMAIL, STUDENT_ID_VALIDATION } from '../types/classroom';
+import type {
+  GovtDailyTask,
+  GovtExamPlan,
+  GovtLeaderboardEntry,
+  GovtMockHistoryItem,
+} from '../data/govtExams';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -787,5 +793,207 @@ export async function deleteStudentRegistrationFromCloud(registrationId: string)
     await deleteDoc(doc(db, 'studentRegistrations', cleanId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// ============================================================================
+// Government Exam Prep Cloud Sync (Mocks + Daily Plan & Study Streak)
+// ============================================================================
+
+export async function saveGovtExamMockToCloud(
+  userId: string,
+  item: GovtMockHistoryItem
+): Promise<void> {
+  const cleanId = sanitizeId(item.id, 100);
+  const path = `govtExamMocks/${cleanId}`;
+  const wrongTags = Array.isArray(item.wrongTags)
+    ? item.wrongTags.slice(0, 10).map((t) => clampString(String(t), 48, 'General'))
+    : [];
+  try {
+    await setDoc(doc(db, 'govtExamMocks', cleanId), {
+      userId,
+      examName: clampString(item.examName, 90, 'Government Exam'),
+      subjectLabel: clampString(item.subjectLabel, 90, 'Full Mix'),
+      totalQuestions: Math.max(1, Math.min(50, Math.round(item.totalQuestions || 1))),
+      correct: Math.max(0, Math.min(50, Math.round(item.correct || 0))),
+      wrong: Math.max(0, Math.min(50, Math.round(item.wrong || 0))),
+      skipped: Math.max(0, Math.min(50, Math.round(item.skipped || 0))),
+      netScore: Math.max(-100, Math.min(500, Number(Number(item.netScore || 0).toFixed(2)))),
+      maxScore: Math.max(1, Math.min(500, Number(Number(item.maxScore || 1).toFixed(2)))),
+      accuracyPct: Math.max(0, Math.min(100, Math.round(item.accuracyPct || 0))),
+      wrongTags,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function fetchGovtExamMocksFromCloud(
+  userId: string
+): Promise<GovtMockHistoryItem[]> {
+  const path = 'govtExamMocks';
+  try {
+    const q = query(collection(db, 'govtExamMocks'), where('userId', '==', userId), limit(30));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        const ts = data.createdAt as Timestamp | undefined;
+        return {
+          id: d.id,
+          examName: String(data.examName || 'Government Exam'),
+          subjectLabel: String(data.subjectLabel || 'Full Mix'),
+          totalQuestions: Number(data.totalQuestions || 0),
+          correct: Number(data.correct || 0),
+          wrong: Number(data.wrong || 0),
+          skipped: Number(data.skipped || 0),
+          netScore: Number(data.netScore || 0),
+          maxScore: Number(data.maxScore || 0),
+          accuracyPct: Number(data.accuracyPct || 0),
+          wrongTags: Array.isArray(data.wrongTags)
+            ? data.wrongTags.map((t) => String(t))
+            : [],
+          completedAtMs: ts ? ts.toMillis() : Date.now(),
+        };
+      })
+      .sort((a, b) => b.completedAtMs - a.completedAtMs);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function deleteGovtExamMockFromCloud(mockId: string): Promise<void> {
+  const cleanId = sanitizeId(mockId, 100);
+  const path = `govtExamMocks/${cleanId}`;
+  try {
+    await deleteDoc(doc(db, 'govtExamMocks', cleanId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+function clampDailyTasks(tasks: GovtDailyTask[]): GovtDailyTask[] {
+  return (tasks || []).slice(0, 12).map((t, idx) => ({
+    id: sanitizeId(t.id || `task_${idx + 1}`, 48),
+    title: clampString(t.title || 'Study Task', 120, 'Study Task'),
+    subjectTag: clampString(t.subjectTag || 'General', 40, 'General'),
+    done: Boolean(t.done),
+  }));
+}
+
+export async function saveGovtExamPlanToCloud(
+  userId: string,
+  plan: GovtExamPlan
+): Promise<void> {
+  const path = `govtExamPlans/${userId}`;
+  const validDate = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(plan.lastActiveDate)
+    ? plan.lastActiveDate
+    : getTodayIsoDate();
+  try {
+    await setDoc(doc(db, 'govtExamPlans', userId), {
+      userId,
+      targetExamId: clampString(plan.targetExamId || 'ssc', 40, 'ssc'),
+      customExamName: (plan.customExamName || '').trim().slice(0, 80),
+      dailyHours: clampString(plan.dailyHours || '2 hrs', 24, '2 hrs'),
+      targetWeeks: clampString(plan.targetWeeks || '8 weeks', 24, '8 weeks'),
+      streakCount: Math.max(0, Math.min(5000, Math.round(plan.streakCount || 0))),
+      lastActiveDate: validDate,
+      tasks: clampDailyTasks(plan.tasks),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchGovtExamPlanFromCloud(
+  userId: string
+): Promise<GovtExamPlan | null> {
+  const path = `govtExamPlans/${userId}`;
+  try {
+    const snap = await getDoc(doc(db, 'govtExamPlans', userId));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    const ts = data.updatedAt as Timestamp | undefined;
+    return {
+      targetExamId: String(data.targetExamId || 'ssc'),
+      customExamName: String(data.customExamName || ''),
+      dailyHours: String(data.dailyHours || '2 hrs'),
+      targetWeeks: String(data.targetWeeks || '8 weeks'),
+      streakCount: Number(data.streakCount || 0),
+      lastActiveDate: String(data.lastActiveDate || getTodayIsoDate()),
+      tasks: Array.isArray(data.tasks) ? clampDailyTasks(data.tasks as GovtDailyTask[]) : [],
+      updatedAtMs: ts ? ts.toMillis() : Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function publishGovtLeaderboardEntry(
+  userId: string,
+  entry: Omit<GovtLeaderboardEntry, 'userId' | 'updatedAtMs'>
+): Promise<void> {
+  const path = `govtExamLeaderboard/${userId}`;
+  try {
+    await setDoc(doc(db, 'govtExamLeaderboard', userId), {
+      userId,
+      displayName: clampString(entry.displayName || 'Aspirant', 40, 'Aspirant'),
+      examShortName: clampString(entry.examShortName || 'SSC', 24, 'SSC'),
+      bestAccuracyPct: Math.max(0, Math.min(100, Math.round(entry.bestAccuracyPct || 0))),
+      totalMocks: Math.max(0, Math.min(10000, Math.round(entry.totalMocks || 0))),
+      streakCount: Math.max(0, Math.min(5000, Math.round(entry.streakCount || 0))),
+      bestNetScore: Math.max(-100, Math.min(500, Number(Number(entry.bestNetScore || 0).toFixed(2)))),
+      bestMaxScore: Math.max(1, Math.min(500, Number(Number(entry.bestMaxScore || 1).toFixed(2)))),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchGovtLeaderboard(
+  examFilter?: string
+): Promise<GovtLeaderboardEntry[]> {
+  const path = 'govtExamLeaderboard';
+  try {
+    const cleanFilter = examFilter && examFilter !== 'All' ? examFilter.slice(0, 24) : null;
+    const q = cleanFilter
+      ? query(
+          collection(db, 'govtExamLeaderboard'),
+          where('examShortName', '==', cleanFilter),
+          limit(25)
+        )
+      : query(
+          collection(db, 'govtExamLeaderboard'),
+          where('bestAccuracyPct', '>=', 0),
+          limit(30)
+        );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        const ts = data.updatedAt as Timestamp | undefined;
+        return {
+          userId: String(data.userId || d.id),
+          displayName: String(data.displayName || 'Aspirant'),
+          examShortName: String(data.examShortName || 'SSC'),
+          bestAccuracyPct: Number(data.bestAccuracyPct || 0),
+          totalMocks: Number(data.totalMocks || 0),
+          streakCount: Number(data.streakCount || 0),
+          bestNetScore: Number(data.bestNetScore || 0),
+          bestMaxScore: Number(data.bestMaxScore || 1),
+          updatedAtMs: ts ? ts.toMillis() : Date.now(),
+        };
+      })
+      .sort((a, b) => {
+        if (b.bestAccuracyPct !== a.bestAccuracyPct) return b.bestAccuracyPct - a.bestAccuracyPct;
+        if (b.totalMocks !== a.totalMocks) return b.totalMocks - a.totalMocks;
+        return b.streakCount - a.streakCount;
+      })
+      .slice(0, 25);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
   }
 }

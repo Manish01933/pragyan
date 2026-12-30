@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  Award,
   BookOpen,
   ChevronRight,
   FileSpreadsheet,
@@ -42,6 +43,7 @@ interface LeftClassroomSidebarProps {
   onSelectSubject: (subject: AcademicSubject) => void;
   onSelectTopic: (prompt: string) => void;
   onOpenSyllabus: () => void;
+  onOpenGovtExams: () => void;
   onOpenHomework: () => void;
   onOpenHomeworkHistory: () => void;
   homeworkHistoryCount: number;
@@ -70,6 +72,7 @@ export function LeftClassroomSidebar({
   onSelectSubject,
   onSelectTopic,
   onOpenSyllabus,
+  onOpenGovtExams,
   onOpenHomework,
   onOpenHomeworkHistory,
   homeworkHistoryCount,
@@ -294,6 +297,31 @@ export function LeftClassroomSidebar({
               </span>
             </span>
             <ChevronRight className="h-4 w-4 shrink-0 text-slate-500" />
+          </button>
+
+          {/* 2B. Govt Exam Prep Hub */}
+          <button
+            type="button"
+            onClick={() => {
+              onOpenGovtExams();
+              onClose();
+            }}
+            className="flex min-h-[44px] w-full items-center justify-between rounded-xl border border-amber-500/40 bg-gradient-to-r from-amber-950/35 to-emerald-950/25 px-3 py-2.5 text-left transition-colors hover:border-amber-400 hover:from-amber-950/55"
+          >
+            <span className="flex min-w-0 items-center gap-2.5">
+              <Award className="h-4 w-4 shrink-0 text-amber-400" />
+              <span className="min-w-0">
+                <span className="block text-sm font-semibold text-amber-100">
+                  {isHindi ? 'सरकारी परीक्षा तैयारी' : 'Govt Exams Prep'}
+                </span>
+                <span className="block truncate text-[11px] text-amber-300/80">
+                  {isHindi
+                    ? 'SSC, RRB, Bank, Police, UPSC व Mock'
+                    : 'SSC, RRB, Bank, Police, Mock Tests'}
+                </span>
+              </span>
+            </span>
+            <ChevronRight className="h-4 w-4 shrink-0 text-amber-400/80" />
           </button>
 
           {/* 3. Upload Your Homework / Syllabus */}

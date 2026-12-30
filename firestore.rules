@@ -316,6 +316,123 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    function isValidGovtExamMockRecord(data) {
+      return data.keys().hasAll([
+        'userId', 'examName', 'subjectLabel', 'totalQuestions',
+        'correct', 'wrong', 'skipped', 'netScore', 'maxScore',
+        'accuracyPct', 'wrongTags', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'userId', 'examName', 'subjectLabel', 'totalQuestions',
+        'correct', 'wrong', 'skipped', 'netScore', 'maxScore',
+        'accuracyPct', 'wrongTags', 'createdAt'
+      ])
+      && isValidId(data.userId)
+      && data.userId == request.auth.uid
+      && data.examName is string
+      && data.examName.size() >= 1
+      && data.examName.size() <= 90
+      && data.subjectLabel is string
+      && data.subjectLabel.size() >= 1
+      && data.subjectLabel.size() <= 90
+      && data.totalQuestions is number
+      && data.totalQuestions >= 1
+      && data.totalQuestions <= 50
+      && data.correct is number
+      && data.correct >= 0
+      && data.correct <= 50
+      && data.wrong is number
+      && data.wrong >= 0
+      && data.wrong <= 50
+      && data.skipped is number
+      && data.skipped >= 0
+      && data.skipped <= 50
+      && data.netScore is number
+      && data.netScore >= -100
+      && data.netScore <= 500
+      && data.maxScore is number
+      && data.maxScore >= 1
+      && data.maxScore <= 500
+      && data.accuracyPct is number
+      && data.accuracyPct >= 0
+      && data.accuracyPct <= 100
+      && data.wrongTags is list
+      && data.wrongTags.size() <= 10
+      && (data.wrongTags.size() == 0 || data.wrongTags[0] is string)
+      && data.createdAt is timestamp;
+    }
+
+    function isValidGovtExamPlan(data, userId) {
+      return data.keys().hasAll([
+        'userId', 'targetExamId', 'customExamName', 'dailyHours',
+        'targetWeeks', 'streakCount', 'lastActiveDate', 'tasks', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'userId', 'targetExamId', 'customExamName', 'dailyHours',
+        'targetWeeks', 'streakCount', 'lastActiveDate', 'tasks', 'updatedAt'
+      ])
+      && isValidId(data.userId)
+      && data.userId == request.auth.uid
+      && data.userId == userId
+      && data.targetExamId is string
+      && data.targetExamId.size() >= 1
+      && data.targetExamId.size() <= 40
+      && data.customExamName is string
+      && data.customExamName.size() <= 80
+      && data.dailyHours is string
+      && data.dailyHours.size() >= 1
+      && data.dailyHours.size() <= 24
+      && data.targetWeeks is string
+      && data.targetWeeks.size() >= 1
+      && data.targetWeeks.size() <= 24
+      && data.streakCount is number
+      && data.streakCount >= 0
+      && data.streakCount <= 5000
+      && data.lastActiveDate is string
+      && data.lastActiveDate.size() == 10
+      && data.lastActiveDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+      && data.tasks is list
+      && data.tasks.size() <= 12
+      && (data.tasks.size() == 0 || data.tasks[0] is map)
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidGovtLeaderboardEntry(data, userId) {
+      return data.keys().hasAll([
+        'userId', 'displayName', 'examShortName', 'bestAccuracyPct',
+        'totalMocks', 'streakCount', 'bestNetScore', 'bestMaxScore', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'userId', 'displayName', 'examShortName', 'bestAccuracyPct',
+        'totalMocks', 'streakCount', 'bestNetScore', 'bestMaxScore', 'updatedAt'
+      ])
+      && isValidId(data.userId)
+      && data.userId == request.auth.uid
+      && data.userId == userId
+      && data.displayName is string
+      && data.displayName.size() >= 1
+      && data.displayName.size() <= 40
+      && data.examShortName is string
+      && data.examShortName.size() >= 1
+      && data.examShortName.size() <= 24
+      && data.bestAccuracyPct is number
+      && data.bestAccuracyPct >= 0
+      && data.bestAccuracyPct <= 100
+      && data.totalMocks is number
+      && data.totalMocks >= 0
+      && data.totalMocks <= 10000
+      && data.streakCount is number
+      && data.streakCount >= 0
+      && data.streakCount <= 5000
+      && data.bestNetScore is number
+      && data.bestNetScore >= -100
+      && data.bestNetScore <= 500
+      && data.bestMaxScore is number
+      && data.bestMaxScore >= 1
+      && data.bestMaxScore <= 500
+      && data.updatedAt is timestamp;
+    }
+
     // 1. Private Student Profiles (strict owner-only read/write, PII isolated)
     match /studentProfiles/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
@@ -609,6 +726,69 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['chaptersCompleted', 'quizzesTaken', 'averageScore', 'updatedAt']);
       allow delete: if isVerifiedUser() && isValidId(progressId) && existing().userId == request.auth.uid;
+    }
+
+    // 12. Government Exam Mock Test Results (strict owner-only read/list/create/delete)
+    match /govtExamMocks/{mockId} {
+      allow get: if isSignedIn()
+        && isValidId(mockId)
+        && existing().userId == request.auth.uid;
+      allow list: if isSignedIn()
+        && resource.data.userId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(mockId)
+        && isValidGovtExamMockRecord(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser()
+        && isValidId(mockId)
+        && existing().userId == request.auth.uid;
+    }
+
+    // 13. Government Exam Daily Study Plan & Streak (strict owner-only singleton per user)
+    match /govtExamPlans/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidGovtExamPlan(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidGovtExamPlan(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'targetExamId', 'customExamName', 'dailyHours', 'targetWeeks',
+          'streakCount', 'lastActiveDate', 'tasks', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(userId) && isOwner(userId);
+    }
+
+    // 14. PII-Free Government Exam Leaderboard (signed-in read, strict owner-only write)
+    match /govtExamLeaderboard/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn()
+        && resource.data.bestAccuracyPct is number
+        && resource.data.bestAccuracyPct >= 0;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidGovtLeaderboardEntry(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidGovtLeaderboardEntry(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'examShortName', 'bestAccuracyPct', 'totalMocks',
+          'streakCount', 'bestNetScore', 'bestMaxScore', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(userId) && isOwner(userId);
     }
   }
 }

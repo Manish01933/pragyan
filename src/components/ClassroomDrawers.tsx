@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import {
+  Award,
   BookOpen,
   CheckCircle2,
   FileText,
@@ -18,8 +19,20 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { GUIDED_LESSONS } from '../data/guidedLessons';
+import type {
+  GovtExamPlan,
+  GovtLeaderboardEntry,
+  GovtMistakeItem,
+  GovtMockHistoryItem,
+  GovtSpeedGymBest,
+} from '../data/govtExams';
 import { SyllabusHubPanel } from './SyllabusHubPanel';
 import { GkHubPanel } from './GkHubPanel';
+import {
+  GovtExamPrepPanel,
+  type GovtPrepTab,
+  type StartGovtMockPayload,
+} from './GovtExamPrepPanel';
 import {
   ALL_PROFESSOR_ANIMATION_STATES,
   type ProfessorAnimationState,
@@ -47,6 +60,7 @@ import type { SocketConnectionStatus } from '../hooks/useClassroomSocket';
 
 export type ActiveDrawerTab =
   | 'syllabus'
+  | 'govt_exams'
   | 'gk'
   | 'lessons'
   | 'homework'
@@ -137,6 +151,51 @@ interface ClassroomDrawersProps {
   tutorBusyAction: string | null;
   onOpenBoardSelector?: () => void;
   onOpenProgress?: () => void;
+  // Govt Exam Prep Hub (Phase 1, 2 & 3)
+  govtInitialTab?: GovtPrepTab;
+  govtMockHistory: GovtMockHistoryItem[];
+  govtMistakeBook: GovtMistakeItem[];
+  govtExamPlan: GovtExamPlan;
+  govtSpeedGymBest: GovtSpeedGymBest;
+  govtLeaderboard: GovtLeaderboardEntry[];
+  govtLeaderboardLoading: boolean;
+  onRefreshGovtLeaderboard: (examFilter: string) => void;
+  onOpenGovtSpeedGym: () => void;
+  onUpdateGovtExamPlan: (updater: (prev: GovtExamPlan) => GovtExamPlan) => void;
+  onToggleGovtDailyTask: (taskId: string) => void;
+  onAddGovtDailyTask: (title: string, subjectTag: string) => void;
+  onDeleteGovtDailyTask: (taskId: string) => void;
+  onResetGovtDefaultTasks: (examShortName: string) => void;
+  onDeleteGovtMockHistory: (mockId: string) => void;
+  onToggleGovtMistakeMastered: (mistakeId: string) => void;
+  onDeleteGovtMistake: (mistakeId: string) => void;
+  onAskGovtMistakeOnBoard: (mistake: GovtMistakeItem) => void;
+  onTeachGovtTopic: (params: {
+    examName: string;
+    subjectLabel: string;
+    topic: string;
+    mode: 'tricks' | 'pyq' | 'concept';
+  }) => void;
+  onStartGovtMock: (payload: StartGovtMockPayload) => void;
+  onStartGovtDailyPlan: (params: {
+    examName: string;
+    dailyHours: string;
+    targetWeeks: string;
+    weakSubject?: string;
+  }) => void;
+  onStartGovtInterview: (params: { examName: string; topic: string }) => void;
+  onGenerateGovtCheatSheet: (params: {
+    examName: string;
+    subjectLabel: string;
+    topic: string;
+  }) => void;
+  onTeachCurrentAffairsItem: (params: {
+    examName: string;
+    headline: string;
+    summary: string;
+    examTip: string;
+  }) => void;
+  onQuizCurrentAffairs: (params: { examName: string; capsuleSummary: string }) => void;
 }
 
 export function ClassroomDrawers({
@@ -201,6 +260,31 @@ export function ClassroomDrawers({
   tutorBusyAction,
   onOpenBoardSelector,
   onOpenProgress,
+  govtInitialTab,
+  govtMockHistory,
+  govtMistakeBook,
+  govtExamPlan,
+  govtSpeedGymBest,
+  govtLeaderboard,
+  govtLeaderboardLoading,
+  onRefreshGovtLeaderboard,
+  onOpenGovtSpeedGym,
+  onUpdateGovtExamPlan,
+  onToggleGovtDailyTask,
+  onAddGovtDailyTask,
+  onDeleteGovtDailyTask,
+  onResetGovtDefaultTasks,
+  onDeleteGovtMockHistory,
+  onToggleGovtMistakeMastered,
+  onDeleteGovtMistake,
+  onAskGovtMistakeOnBoard,
+  onTeachGovtTopic,
+  onStartGovtMock,
+  onStartGovtDailyPlan,
+  onStartGovtInterview,
+  onGenerateGovtCheatSheet,
+  onTeachCurrentAffairsItem,
+  onQuizCurrentAffairs,
 }: ClassroomDrawersProps) {
   const [customRoomInput, setCustomRoomInput] = useState('');
   const [historySubView, setHistorySubView] = useState<'log' | 'memory' | 'docs'>('log');
@@ -256,6 +340,7 @@ export function ClassroomDrawers({
       <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
         <div className="flex items-center gap-2.5">
           {activeTab === 'syllabus' && <GraduationCap className="h-4 w-4 text-sky-400" />}
+          {activeTab === 'govt_exams' && <Award className="h-4 w-4 text-amber-400" />}
           {activeTab === 'gk' && <Globe2 className="h-4 w-4 text-amber-400" />}
           {activeTab === 'lessons' && <BookOpen className="h-4 w-4 text-amber-400" />}
           {activeTab === 'homework' && <FileText className="h-4 w-4 text-sky-400" />}
@@ -266,6 +351,10 @@ export function ClassroomDrawers({
               ? language === 'Hindi'
                 ? 'मेरा सिलेबस रोडमैप व कमज़ोर विषय'
                 : 'My Syllabus Roadmap & Weak Topics'
+              : activeTab === 'govt_exams'
+              ? language === 'Hindi'
+                ? 'सरकारी परीक्षा तैयारी (Govt Exam Hub)'
+                : 'Government Exam Prep Hub'
               : activeTab === 'gk'
               ? language === 'Hindi'
                 ? 'सामान्य ज्ञान (GK), ISRO/BrahMos व क्विज़'
@@ -313,6 +402,42 @@ export function ClassroomDrawers({
             busyAction={tutorBusyAction}
             onOpenBoardSelector={onOpenBoardSelector}
             onOpenProgress={onOpenProgress}
+          />
+        )}
+
+        {activeTab === 'govt_exams' && (
+          <GovtExamPrepPanel
+            initialTab={govtInitialTab}
+            language={language}
+            studentName={displayName}
+            currentUserId={user?.uid}
+            isSignedIn={Boolean(user)}
+            mockHistory={govtMockHistory}
+            mistakeBook={govtMistakeBook}
+            examPlan={govtExamPlan}
+            speedGymBest={govtSpeedGymBest}
+            leaderboard={govtLeaderboard}
+            leaderboardLoading={govtLeaderboardLoading}
+            busyAction={tutorBusyAction}
+            onRefreshLeaderboard={onRefreshGovtLeaderboard}
+            onOpenSpeedGym={onOpenGovtSpeedGym}
+            onSignIn={onSignIn}
+            onUpdateExamPlan={onUpdateGovtExamPlan}
+            onToggleDailyTask={onToggleGovtDailyTask}
+            onAddDailyTask={onAddGovtDailyTask}
+            onDeleteDailyTask={onDeleteGovtDailyTask}
+            onResetDefaultTasks={onResetGovtDefaultTasks}
+            onDeleteMockHistory={onDeleteGovtMockHistory}
+            onToggleMistakeMastered={onToggleGovtMistakeMastered}
+            onDeleteMistake={onDeleteGovtMistake}
+            onAskMistakeOnBoard={onAskGovtMistakeOnBoard}
+            onTeachShortcutTopic={onTeachGovtTopic}
+            onStartMockTest={onStartGovtMock}
+            onStartDailyPlan={onStartGovtDailyPlan}
+            onStartInterviewViva={onStartGovtInterview}
+            onGenerateCheatSheet={onGenerateGovtCheatSheet}
+            onTeachCurrentAffairsItem={onTeachCurrentAffairsItem}
+            onQuizCurrentAffairs={onQuizCurrentAffairs}
           />
         )}
 
